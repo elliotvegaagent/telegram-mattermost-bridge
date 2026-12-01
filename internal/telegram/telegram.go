@@ -82,6 +82,17 @@ type messageEntity struct {
 	Length int    `json:"length"`
 }
 
+// Keep the rejection structured: a file fallback is safe only when Telegram
+// explicitly rejected the photo, never after an ambiguous network failure.
+type rejectedRequest struct {
+	status      int
+	description string
+	cause       error
+}
+
+func (e *rejectedRequest) Error() string { return e.cause.Error() }
+func (e *rejectedRequest) Unwrap() error { return e.cause }
+
 func (a *Adapter) requestForm(ctx context.Context, method string, values url.Values, timeout time.Duration, target any) error {
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -156,7 +167,7 @@ func (a *Adapter) do(req *http.Request, target any) error {
 			detail = detail[:300]
 		}
 		a.health(false)
-		return model.Permanent("Telegram rejected request: " + detail)
+		return &rejectedRequest{status: resp.StatusCode, description: envelope.Description, cause: model.Permanent("Telegram rejected request: " + detail)}
 	}
 	a.health(true)
 	if target != nil && len(envelope.Result) > 0 {
@@ -626,6 +637,12 @@ func (a *Adapter) Send(ctx context.Context, event model.Event, delivery model.De
 				fieldName = "photo"
 			}
 			err = a.requestMultipart(ctx, item.method, fields, fieldName, *item.file, 90*time.Second, &result)
+			var rejection *rejectedRequest
+			if item.method == "sendPhoto" && errors.As(err, &rejection) && rejection.status == http.StatusBadRequest && rejection.description == "Bad Request: PHOTO_INVALID_DIMENSIONS" {
+				// Reuse the same bytes, reply target, and part index. The rejected
+				// photo did not create a message and must not advance progress.
+				err = a.requestMultipart(ctx, "sendDocument", fields, "document", *item.file, 90*time.Second, &result)
+			}
 		}
 		if err != nil {
 			return err

@@ -23,6 +23,7 @@ durable outbox, threads, edits, and reactions stay inside the Gateway.
 - author prefixes such as `Anton: ` are italicized on both platforms, while the
   message continues in regular text on the same line;
 - text, photos, documents, video, audio, voice messages, animations, and Telegram albums;
+- if Telegram rejects a photo with `PHOTO_INVALID_DIMENSIONS`, the bridge sends the original image as a document, preserving the conversation link without repeating text already delivered;
 - Telegram `rich_message`: text, headings, nested lists, code, quotations, and tables
   become safe plain text preserving structure, including edits and reply quotes;
 - multiple Mattermost attachments are sent sequentially, with at most five files per post;
