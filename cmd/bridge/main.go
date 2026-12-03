@@ -13,6 +13,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/admin"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
 	app "github.com/elliotvegaagent/telegram-mattermost-bridge/internal/runtime"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/storage"
@@ -26,9 +27,14 @@ func main() {
 }
 func run() error {
 	if len(os.Args) < 2 {
-		return fmt.Errorf("usage: bridge <doctor|init|run|smoke|healthcheck>")
+		return fmt.Errorf("usage: bridge <doctor|init|run|smoke|healthcheck|admin>")
 	}
 	command := os.Args[1]
+	if command == "admin" {
+		ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+		defer cancel()
+		return admin.Run(ctx)
+	}
 	if command == "healthcheck" {
 		bind := os.Getenv("HTTP_BIND")
 		if bind == "" {
@@ -82,19 +88,6 @@ func run() error {
 	if err != nil {
 		return err
 	}
-	if routeID != "" {
-		found := false
-		for _, r := range settings.Routes {
-			if r.ID == routeID {
-				settings.Routes = []config.Route{r}
-				found = true
-				break
-			}
-		}
-		if !found {
-			return fmt.Errorf("unknown selected route")
-		}
-	}
 	level := slog.LevelInfo
 	switch strings.ToUpper(settings.LogLevel) {
 	case "DEBUG":
@@ -117,6 +110,23 @@ func run() error {
 	defer migrateCancel()
 	if err := store.Migrate(migrateCtx); err != nil {
 		return err
+	}
+	settings.Routes, err = store.ExistingRoutes(ctx, settings.Routes)
+	if err != nil {
+		return err
+	}
+	if routeID != "" {
+		found := false
+		for _, r := range settings.Routes {
+			if r.ID == routeID {
+				settings.Routes = []config.Route{r}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("unknown selected route")
+		}
 	}
 	switch command {
 	case "doctor":

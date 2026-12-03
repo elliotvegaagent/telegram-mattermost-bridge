@@ -262,3 +262,44 @@ Long messages split at the Markdown structure: code, quotes and emphasis are
 rendered independently for every part. Oversized tables and unusual blocks fall
 back to readable literal text. Migrations run at startup; back up SQLite before
 upgrading. Do not rerun `init` for an upgrade.
+
+### Channel mapping web panel
+
+`bridge admin` serves a Russian-language panel for Telegram and Rocket.Chat.
+It lists mappings and bridge availability, adds/edits routes, checks bot access
+before saving and rejects Mattermost channels already assigned to another
+connected instance. Writes fail closed if any instance cannot be queried.
+Platform and control credentials stay server-side.
+
+For each bridge, add `compose.control.yaml` to its Compose command and provision
+`admin-private/control-token` with at least 32 random characters, readable by UID
+999 only. The panel connects over the bridges' Docker networks; it has no Docker
+socket or access to their environment files.
+
+In the panel directory, provision a private `admin-private` directory containing
+`backends.json` (see `admin.backends.example.json`), each backend's control token,
+and a `password` file with at least 32 random characters. Set
+`TELEGRAM_BRIDGE_NETWORK` / `ROCKETCHAT_BRIDGE_NETWORK` to your existing Compose networks;
+both variables are required. Replace `telegram-worker`
+and `rocketchat-worker` in `backends.json` with the actual container DNS names
+or network aliases reachable from the panel. Start `docker compose -p bridge-admin -f compose.admin.yaml up -d --build`.
+Forward `ssh -N -L 8082:127.0.0.1:8082 your-server`, then open
+`http://127.0.0.1:8082` with username `admin` and the private password. The port
+binds to loopback only; do not expose it directly to the internet. Control APIs
+require a separate Bearer token and browser writes enforce same-origin requests.
+
+Existing environment routes seed a durable SQLite catalog once. Subsequent
+changes use SQLite, not manual env edits. Back up the database to preserve routes,
+thread links and the change audit. Saving checks the catalog revision, validates
+access and joins the old processing generation before starting the new one.
+Renaming or changing author visibility preserves threads. Remapping a destination
+creates a fresh route identity and starts ingestion from that point, retaining
+old links in their old namespace. Pending deliveries block remapping. Other
+checkpoints and the Telegram offset are preserved.
+
+This initial panel has one administrator password and requires channel IDs.
+Route deletion, bot/credential management, automatic Telegram group discovery
+and multiple concurrent panel instances are not supported. Access checks verify
+API access and membership without sending a test message; Telegram Privacy Mode
+still needs to be configured separately. Keep real mappings and secrets out of
+Git and image build contexts.

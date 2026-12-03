@@ -1,0 +1,32 @@
+services:
+  admin:
+    build: .
+    image: messaging-bridge-admin:local
+    command: ["admin"]
+    restart: unless-stopped
+    init: true
+    environment:
+      HTTP_BIND: 0.0.0.0:8080
+      ADMIN_BACKENDS_FILE: /run/bridge-admin/backends.json
+      ADMIN_PASSWORD_FILE: /run/bridge-admin/password
+    volumes:
+      - ./admin-private:/run/bridge-admin:ro
+    ports: ["127.0.0.1:8082:8080"]
+    networks: [telegram, rocketchat]
+    read_only: true
+    tmpfs: ["/tmp:size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    mem_limit: 128m
+    cpus: 0.5
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  telegram:
+    external: true
+    name: ${TELEGRAM_BRIDGE_NETWORK:?Set the existing Telegram worker network}
+  rocketchat:
+    external: true
+    name: ${ROCKETCHAT_BRIDGE_NETWORK:?Set the existing Rocket.Chat worker network}

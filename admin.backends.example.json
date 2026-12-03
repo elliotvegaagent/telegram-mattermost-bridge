@@ -1,0 +1,14 @@
+[
+  {
+    "id": "telegram",
+    "name": "Telegram",
+    "url": "http://telegram-worker:8080",
+    "token_file": "/run/bridge-admin/telegram-token"
+  },
+  {
+    "id": "rocketchat",
+    "name": "Rocket.Chat",
+    "url": "http://rocketchat-worker:8080",
+    "token_file": "/run/bridge-admin/rocketchat-token"
+  }
+]

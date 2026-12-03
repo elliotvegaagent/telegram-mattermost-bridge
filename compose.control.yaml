@@ -1,0 +1,7 @@
+# Overlay for each existing bridge service. Keep the token file private.
+services:
+  bridge:
+    environment:
+      CONTROL_TOKEN_FILE: /run/secrets/bridge-control-token
+    volumes:
+      - ./admin-private/control-token:/run/secrets/bridge-control-token:ro

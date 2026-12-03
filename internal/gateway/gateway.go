@@ -58,6 +58,17 @@ func (g *Gateway) Accept(ctx context.Context, event model.Event) (bool, error) {
 		if event.Platform != model.Mattermost && event.Platform != route.Peer() {
 			return false, model.Permanent("source outside route")
 		}
+		// New mappings start now; never replay an old message into a new audience.
+		if route.StartAtMS > 0 && event.CreatedAtMS < route.StartAtMS {
+			links, err := g.store.PeerLinks(ctx, route.ID, event.Platform, event.MessageID, false)
+			if err != nil {
+				return false, err
+			}
+			if len(links) == 0 {
+				event.Kind = model.Ignored
+				event.Snapshot = nil
+			}
+		}
 		event.Target = model.Mattermost
 		if event.Platform == model.Mattermost {
 			event.Target = route.Peer()

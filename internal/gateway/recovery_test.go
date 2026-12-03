@@ -379,3 +379,27 @@ func TestReactionToVisibleCopyWaitsForLinkCommit(t *testing.T) {
 		})
 	}
 }
+
+func TestNewMappingDoesNotImportOldHistory(t *testing.T) {
+	g, s, _, _ := rcGateway(t)
+	route := g.routes["rc"]
+	route.StartAtMS = 1000
+	g.routes["rc"] = route
+	ctx := context.Background()
+	e := model.Event{EventID: "old-source", MessageID: "old-source", RouteID: "rc", Platform: model.Mattermost, Kind: model.Message, CreatedAtMS: 900, Text: "old", Snapshot: &model.SourceSnapshot{VersionMS: 2000}}
+	if _, err := g.Accept(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := s.FetchDueJob(ctx); err != nil || job != nil {
+		t.Fatal("old history sent to new audience", err)
+	}
+	e.EventID = "new-source"
+	e.MessageID = "new-source"
+	e.CreatedAtMS = 1100
+	if _, err := g.Accept(ctx, e); err != nil {
+		t.Fatal(err)
+	}
+	if job, err := s.FetchDueJob(ctx); err != nil || job == nil {
+		t.Fatal("new message not delivered", err)
+	}
+}

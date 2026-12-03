@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Связки каналов · Bridge</title><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
+<body>
+<header><a href="/" class="brand">Bridge <span>Управление каналами</span></a><button id="refresh" class="quiet">Обновить</button></header>
+<main>
+ <section class="heading"><div><h1>Связки каналов</h1><p>Telegram и Rocket.Chat в одном рабочем пространстве Mattermost.</p></div><button id="add" class="primary">Добавить связку</button></section>
+ <div id="notice" role="status" aria-live="polite" hidden></div>
+ <div class="workspace">
+  <section class="connections" aria-label="Настроенные связки">
+   <div class="toolbar"><label class="search">Поиск<input id="search" type="search" placeholder="Название или ID канала" autocomplete="off"></label><label>Платформа<select id="filter"><option value="all">Все платформы</option><option value="telegram">Telegram</option><option value="rocketchat">Rocket.Chat</option></select></label></div>
+   <div id="backends" class="backend-status" aria-live="polite"></div>
+   <div class="table-scroll"><table><thead><tr><th>Связка</th><th>Mattermost</th><th>Внешний чат</th><th><span class="sr-only">Действия</span></th></tr></thead><tbody id="routes"><tr><td colspan="4" class="empty">Загружаем связки…</td></tr></tbody></table></div>
+   <p class="footnote" id="total"></p>
+  </section>
+  <aside id="editor" hidden aria-labelledby="form-title">
+   <div class="form-heading"><h2 id="form-title">Новая связка</h2><button id="cancel" class="quiet" type="button">Закрыть</button></div>
+   <p class="form-intro">Боты должны быть участниками обоих каналов. Проверка не отправляет сообщения.</p>
+   <form id="route-form">
+    <label>Мост<select id="backend" required></select></label>
+    <label>Название связки<input id="name" maxlength="120" placeholder="Например, поддержка партнёра" required></label>
+    <label>ID канала Mattermost<input id="mm-channel" maxlength="100" required autocomplete="off" spellcheck="false"><small>В Mattermost: меню канала → «Информация о канале».</small></label>
+    <label id="peer-label"><span id="peer-title">ID Telegram-чата</span><input id="peer-channel" maxlength="100" required autocomplete="off" spellcheck="false"><small id="peer-help">Для группы — отрицательное число, например −1001234567890.</small></label>
+    <label id="author-label">Автор при отправке в Telegram<select id="author"><option value="name">Показывать имя сотрудника</option><option value="hidden">Скрывать имя сотрудника</option></select><small>Из Telegram в Mattermost имя сохраняется.</small></label>
+    <p id="remap-note" class="remap" hidden>После замены канала новая связка начнёт принимать новые сообщения. История и старые треды в другой чат не переносятся.</p>
+    <div id="form-message" role="status" aria-live="polite" hidden></div>
+    <div class="form-actions"><button id="check" type="button">Проверить доступ</button><button id="save" type="submit" class="primary">Сохранить связку</button></div>
+   </form>
+  </aside>
+ </div>
+ <footer>Изменения применяются к выбранному мосту. Действующие связки сохраняются после перезапуска.</footer>
+</main>
+</body></html>

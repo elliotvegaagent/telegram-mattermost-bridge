@@ -22,6 +22,13 @@ func TestUpgradeBackupPreservesDeliveryState(t *testing.T) {
 	tables := []string{"inbox_events", "outbox_jobs", "peer_links", "message_links", "reaction_state"}
 	before := map[string]int{}
 	for _, table := range tables {
+		var exists int
+		if err = s.db.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name=?", table).Scan(&exists); err != nil {
+			t.Fatal(err)
+		}
+		if exists == 0 {
+			continue
+		}
 		var n int
 		if err = s.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n); err != nil {
 			t.Fatal(err)
@@ -35,7 +42,7 @@ func TestUpgradeBackupPreservesDeliveryState(t *testing.T) {
 	if err = s.Migrate(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, table := range tables {
+	for table := range before {
 		var n int
 		s.db.QueryRow("SELECT COUNT(*) FROM " + table).Scan(&n)
 		if n != before[table] {

@@ -12,6 +12,8 @@ import (
 )
 
 type Route struct {
+	Name             string `json:"name,omitempty"`
+	StartAtMS        int64  `json:"start_at_ms,omitempty"`
 	Type             string `json:"type,omitempty"`
 	RCRoomID         string `json:"rc_room_id,omitempty"`
 	ID               string `json:"id"`
@@ -59,6 +61,7 @@ type Settings struct {
 	Routes                       []Route
 	DBPath                       string
 	HTTPBind                     string
+	ControlTokenFile             string
 	LogLevel                     string
 	MaxAttachmentBytes           int64
 	TGAPIBase                    string
@@ -117,7 +120,8 @@ func FromEnv() (Settings, error) {
 		RCURL: strings.TrimRight(os.Getenv("RC_URL"), "/"), RCUserID: os.Getenv("RC_USER_ID"), RCAuthToken: os.Getenv("RC_AUTH_TOKEN"),
 		MMURL: strings.TrimRight(mmURL, "/"), MMBotToken: mmToken, TGBotToken: tgToken,
 		Routes: routes, DBPath: filepath.Clean(envOr("DB_PATH", "/data/bridge.db")),
-		HTTPBind: bind, LogLevel: strings.ToUpper(envOr("LOG_LEVEL", "INFO")),
+		ControlTokenFile: os.Getenv("CONTROL_TOKEN_FILE"),
+		HTTPBind:         bind, LogLevel: strings.ToUpper(envOr("LOG_LEVEL", "INFO")),
 		MaxAttachmentBytes: maxBytes,
 		TGAPIBase:          strings.TrimRight(envOr("TG_API_BASE", "https://api.telegram.org"), "/"),
 	}, nil
@@ -144,8 +148,22 @@ func routesFromEnv() ([]Route, error) {
 		}
 		routes = []Route{{ID: "default", TGChatID: chatID, MMChannelID: channelID}}
 	}
+	return ValidateRoutes(routes)
+}
+
+// ValidateRoutes returns a normalized copy; callers keep immutable generations.
+func ValidateRoutes(input []Route) ([]Route, error) {
+	if len(input) == 0 || len(input) > 200 {
+		return nil, fmt.Errorf("configure between 1 and 200 routes")
+	}
+	routes := append([]Route(nil), input...)
 	ids, chats, channels := map[string]bool{}, map[string]bool{}, map[string]bool{}
 	for i, route := range routes {
+		route.Name = strings.TrimSpace(route.Name)
+		route.RCRoomID = strings.TrimSpace(route.RCRoomID)
+		if len(route.Name) > 120 || len(route.ID) > 100 || len(route.MMChannelID) > 100 || len(route.RCRoomID) > 100 {
+			return nil, fmt.Errorf("route field too long")
+		}
 		route.ID = strings.TrimSpace(route.ID)
 		route.MMChannelID = strings.TrimSpace(route.MMChannelID)
 		route.MMToTGAuthorMode = strings.ToLower(strings.TrimSpace(route.MMToTGAuthorMode))

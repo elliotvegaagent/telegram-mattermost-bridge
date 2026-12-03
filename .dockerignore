@@ -8,3 +8,7 @@ docs
 *.db-*
 bridge
 dist
+admin-private
+.impeccable
+._*
+**/._*

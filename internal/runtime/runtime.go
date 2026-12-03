@@ -253,6 +253,13 @@ func Smoke(ctx context.Context, settings config.Settings, store *storage.Store, 
 }
 
 func Run(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger) error {
+	if settings.ControlTokenFile != "" {
+		return runManaged(ctx, settings, store, logger)
+	}
+	return runOnce(ctx, settings, store, logger, nil)
+}
+
+func runOnce(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger, publishHealth func(http.Handler)) error {
 	initialized, err := store.IsInitialized(ctx)
 	if err != nil {
 		return err
@@ -261,6 +268,9 @@ func Run(ctx context.Context, settings config.Settings, store *storage.Store, lo
 		return fmt.Errorf("bridge is not initialized; run `bridge init` first")
 	}
 	parts := NewParts(settings, store, logger)
+	if publishHealth != nil {
+		publishHealth(health.Handler(parts.Health, store))
+	}
 	var tgID int64
 	if parts.Telegram != nil {
 		tgMe, err := parts.Telegram.GetMe(ctx)
@@ -336,7 +346,9 @@ func Run(ctx context.Context, settings config.Settings, store *storage.Store, lo
 		start(func() error { return parts.RocketChat.Run(runCtx, gw.Accept) })
 	}
 	start(func() error { return parts.Mattermost.RunWebSocket(runCtx, checkpoints, mmMe.ID, gw.Accept) })
-	start(func() error { return health.RunServer(runCtx, settings.HTTPBind, health.Handler(parts.Health, store)) })
+	if publishHealth == nil {
+		start(func() error { return health.RunServer(runCtx, settings.HTTPBind, health.Handler(parts.Health, store)) })
+	}
 	select {
 	case <-ctx.Done():
 		cancel()
