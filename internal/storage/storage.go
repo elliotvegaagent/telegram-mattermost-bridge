@@ -138,16 +138,32 @@ func (s *Store) SetState(ctx context.Context, key, value string) error {
 }
 
 func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
-	payload, err := event.JSON()
-	if err != nil {
-		return false, err
-	}
-	timestamp := nowMS()
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return false, err
 	}
 	defer tx.Rollback()
+	var inserted bool
+	if event.Snapshot != nil {
+		inserted, err = s.enqueueSnapshot(ctx, tx, event)
+	} else {
+		inserted, err = s.enqueueEvent(ctx, tx, event)
+	}
+	if err != nil {
+		return false, err
+	}
+	if err = tx.Commit(); err != nil {
+		return false, err
+	}
+	return inserted, nil
+}
+
+func (s *Store) enqueueEvent(ctx context.Context, tx *sql.Tx, event model.Event) (bool, error) {
+	payload, err := event.JSON()
+	if err != nil {
+		return false, err
+	}
+	timestamp := nowMS()
 	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox_events(event_id,source,kind,source_message_id,payload_json,status,received_at_ms,route_id) VALUES(?,?,?,?,?,'accepted',?,?)", event.EventID, event.Platform, event.Kind, event.MessageID, payload, timestamp, event.RouteID)
 	if err != nil {
 		return false, err
@@ -157,6 +173,16 @@ func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
 		return false, err
 	}
 	inserted := rows == 1
+	if event.Kind == model.Delete && (event.Platform == model.RocketChat || event.Target == model.RocketChat) {
+		if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO source_tombstones(route_id,source,message_id) VALUES(?,?,?)", event.RouteID, event.Platform, event.MessageID); err != nil {
+			return false, err
+		}
+	}
+	if inserted {
+		if err = s.setOrdering(ctx, tx, event); err != nil {
+			return false, err
+		}
+	}
 	if inserted && event.Kind == model.Reactions {
 		if _, err = tx.ExecContext(ctx, "DELETE FROM reaction_state WHERE source=? AND route_id=? AND source_message_id=?", event.Platform, event.RouteID, event.MessageID); err != nil {
 			return false, err
@@ -201,9 +227,6 @@ func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
 			return false, err
 		}
 	}
-	if err = tx.Commit(); err != nil {
-		return false, err
-	}
 	return inserted, nil
 }
 
@@ -230,9 +253,15 @@ func (s *Store) FetchDueJob(ctx context.Context) (*model.OutboxJob, error) {
 	var progress []byte
 	err = tx.QueryRowContext(ctx, `SELECT j.id,j.event_id,j.target,j.attempts,j.progress_json FROM outbox_jobs j JOIN inbox_events i ON i.event_id=j.event_id
  WHERE j.state IN ('queued','retry') AND j.next_attempt_at_ms<=?
- AND (NOT (i.source='rocketchat' OR j.target='rocketchat') OR NOT EXISTS (
+ AND (
+ ((i.source='rocketchat' OR j.target='rocketchat') AND NOT EXISTS (
  SELECT 1 FROM outbox_jobs prior JOIN inbox_events pi ON pi.event_id=prior.event_id
- WHERE prior.id<j.id AND pi.route_id=i.route_id AND prior.state IN ('queued','retry','delivering')))
+ WHERE pi.route_id=i.route_id AND pi.ordering_key=i.ordering_key
+ AND ((prior.id<j.id AND prior.state IN ('queued','retry')) OR prior.state='delivering')))
+ OR ((i.source!='rocketchat' AND j.target!='rocketchat') AND NOT EXISTS (
+ SELECT 1 FROM outbox_jobs active JOIN inbox_events ai ON ai.event_id=active.event_id
+ WHERE active.state='delivering' AND ai.source!='rocketchat' AND active.target!='rocketchat'))
+ )
  ORDER BY j.id LIMIT 1`, nowMS()).Scan(&job.ID, &job.EventID, &target, &job.Attempts, &progress)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -411,4 +440,9 @@ func truncate(value string, limit int) string {
 		return value
 	}
 	return value[:limit]
+}
+
+func (s *Store) DeferJob(ctx context.Context, id int64, delay time.Duration) error {
+	_, err := s.db.ExecContext(ctx, "UPDATE outbox_jobs SET state='queued',next_attempt_at_ms=?,updated_at_ms=? WHERE id=? AND state='delivering'", nowMS()+delay.Milliseconds(), nowMS(), id)
+	return err
 }

@@ -9,7 +9,7 @@ import (
 
 func (a *Adapter) EditLinked(ctx context.Context, e model.Event, ids []string, onSent platform.SentCallback) error {
 	e.Kind = model.Message
-	chunks := textutil.Split(textutil.Render(e, model.RocketChat, "", true), 4000)
+	chunks := textutil.RocketParts(e, "", nil, 4000)
 	room := a.routes[e.RouteID].RCRoomID
 	root := ""
 	index := 0

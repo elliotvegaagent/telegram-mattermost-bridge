@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"math"
+	"sync"
 	"time"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
@@ -17,6 +18,7 @@ import (
 // Gateway is the deep module that owns durability, routing, retries and thread correlation.
 // Callers only normalize external input and pass it to Accept.
 type Gateway struct {
+	attachmentSlot     chan struct{}
 	store              *storage.Store
 	adapters           map[model.Platform]platform.Adapter
 	routes             map[string]config.Route
@@ -41,7 +43,7 @@ func New(store *storage.Store, adapters map[model.Platform]platform.Adapter, rou
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Gateway{store: store, adapters: adapters, routes: byID, maxAttachmentBytes: maxAttachmentBytes, log: logger}, nil
+	return &Gateway{attachmentSlot: make(chan struct{}, 1), store: store, adapters: adapters, routes: byID, maxAttachmentBytes: maxAttachmentBytes, log: logger}, nil
 }
 
 func (g *Gateway) Accept(ctx context.Context, event model.Event) (bool, error) {
@@ -76,9 +78,32 @@ func (g *Gateway) Run(ctx context.Context) error {
 	if err := g.store.RecoverDelivering(ctx); err != nil {
 		return err
 	}
-	ticker := time.NewTicker(500 * time.Millisecond)
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var workers sync.WaitGroup
+	failures := make(chan error, 4)
+	for i := 0; i < 4; i++ {
+		workers.Add(1)
+		go func() {
+			defer workers.Done()
+			if err := g.work(runCtx); err != nil && runCtx.Err() == nil {
+				failures <- err
+				cancel()
+			}
+		}()
+	}
+	workers.Wait()
+	select {
+	case err := <-failures:
+		return err
+	default:
+		return nil
+	}
+}
+func (g *Gateway) work(ctx context.Context) error {
+	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
-	for {
+	for ctx.Err() == nil {
 		job, err := g.store.FetchDueJob(ctx)
 		if err != nil {
 			return err
@@ -93,6 +118,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 		case <-ticker.C:
 		}
 	}
+	return nil
 }
 
 func (g *Gateway) deliver(ctx context.Context, job model.OutboxJob) {
@@ -177,6 +203,19 @@ func (g *Gateway) deliver(ctx context.Context, job model.OutboxJob) {
 		return
 	}
 
+	if len(event.Attachments) > 0 {
+		select {
+		case g.attachmentSlot <- struct{}{}:
+			defer func() { <-g.attachmentSlot }()
+		default:
+			// Do not occupy all workers waiting for the shared attachment budget.
+			// This is scheduling, not a failed delivery attempt.
+			if err := g.store.DeferJob(ctx, job.ID, 100*time.Millisecond); err != nil {
+				g.log.Error("attachment_schedule_failed", "error", errType(err))
+			}
+			return
+		}
+	}
 	var avatar *model.MaterializedAttachment
 	avatarLimit := g.maxAttachmentBytes
 	if avatarLimit > 128*1024 {
@@ -322,6 +361,9 @@ func (g *Gateway) resolveContext(ctx context.Context, event model.Event) (model.
 		result.RootID = event.RootID
 	}
 	if parent != "" && len(linked) == 0 {
+		if err := g.pendingDependency(ctx, event); err != nil {
+			return model.DeliveryContext{}, err
+		}
 		result.UnknownReplyQuote = event.ReplyQuote
 	}
 	seen := map[string]bool{}
@@ -344,13 +386,33 @@ func (g *Gateway) resolveContext(ctx context.Context, event model.Event) (model.
 }
 func (g *Gateway) reactionTargetID(ctx context.Context, event model.Event) (string, error) {
 	links, err := g.store.PeerLinks(ctx, event.RouteID, event.Platform, event.MessageID, false)
-	if err != nil || len(links) == 0 {
+	if err != nil {
 		return "", err
+	}
+	if len(links) == 0 {
+		return "", g.pendingDependency(ctx, event)
 	}
 	if event.Platform == model.Mattermost {
 		return links[0].PeerMessageID, nil
 	}
 	return links[0].MMPostID, nil
+}
+
+func (g *Gateway) pendingDependency(ctx context.Context, event model.Event) error {
+	if event.DependencyEventID == "" {
+		return nil
+	}
+	status, err := g.store.DependencyStatus(ctx, event.RouteID, event.DependencyEventID)
+	if err != nil {
+		return err
+	}
+	if status == "accepted" {
+		return model.Retryable("dependent delivery is not linked yet", time.Second)
+	}
+	if status != "" {
+		return model.Permanent("dependent delivery has no usable message link")
+	}
+	return nil
 }
 func (g *Gateway) recordLink(ctx context.Context, event model.Event, sent model.SentMessage, state map[string]string) error {
 	r, err := g.route(event)

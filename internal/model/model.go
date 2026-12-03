@@ -49,29 +49,40 @@ type MaterializedAttachment struct {
 	SourceMessageID string
 }
 
+// SourceSnapshot asks the durable inbox to classify a source observation as
+// create/edit/duplicate and commit that decision together with its watermark.
+type SourceSnapshot struct {
+	Stream           string `json:"stream,omitempty"`
+	VersionMS        int64  `json:"version_ms"`
+	SuppressContent  bool   `json:"suppress_content,omitempty"`
+	IncludeReactions bool   `json:"include_reactions,omitempty"`
+}
+
 type Event struct {
-	Target           Platform            `json:"target,omitempty"`
-	EventID          string              `json:"event_id"`
-	Platform         Platform            `json:"platform"`
-	Kind             EventKind           `json:"kind"`
-	MessageID        string              `json:"message_id"`
-	MessageIDs       []string            `json:"message_ids"`
-	AuthorID         string              `json:"author_id"`
-	AuthorName       string              `json:"author_name"`
-	RouteID          string              `json:"route_id"`
-	AuthorUsername   string              `json:"author_username,omitempty"`
-	Text             string              `json:"text"`
-	ContentType      string              `json:"content_type,omitempty"`
-	DiagnosticReason string              `json:"diagnostic_reason,omitempty"`
-	ReplyToID        string              `json:"reply_to_id,omitempty"`
-	ReplyQuote       string              `json:"reply_quote,omitempty"`
-	RootID           string              `json:"root_id,omitempty"`
-	CreatedAtMS      int64               `json:"created_at_ms"`
-	Attachments      []Attachment        `json:"attachments"`
-	Reaction         string              `json:"reaction,omitempty"`
-	CheckpointKey    string              `json:"checkpoint_key,omitempty"`
-	CheckpointValue  *string             `json:"checkpoint_value,omitempty"`
-	ReactionSnapshot map[string][]string `json:"reaction_snapshot,omitempty"`
+	DependencyEventID string              `json:"dependency_event_id,omitempty"`
+	Snapshot          *SourceSnapshot     `json:"snapshot,omitempty"`
+	Target            Platform            `json:"target,omitempty"`
+	EventID           string              `json:"event_id"`
+	Platform          Platform            `json:"platform"`
+	Kind              EventKind           `json:"kind"`
+	MessageID         string              `json:"message_id"`
+	MessageIDs        []string            `json:"message_ids"`
+	AuthorID          string              `json:"author_id"`
+	AuthorName        string              `json:"author_name"`
+	RouteID           string              `json:"route_id"`
+	AuthorUsername    string              `json:"author_username,omitempty"`
+	Text              string              `json:"text"`
+	ContentType       string              `json:"content_type,omitempty"`
+	DiagnosticReason  string              `json:"diagnostic_reason,omitempty"`
+	ReplyToID         string              `json:"reply_to_id,omitempty"`
+	ReplyQuote        string              `json:"reply_quote,omitempty"`
+	RootID            string              `json:"root_id,omitempty"`
+	CreatedAtMS       int64               `json:"created_at_ms"`
+	Attachments       []Attachment        `json:"attachments"`
+	Reaction          string              `json:"reaction,omitempty"`
+	CheckpointKey     string              `json:"checkpoint_key,omitempty"`
+	CheckpointValue   *string             `json:"checkpoint_value,omitempty"`
+	ReactionSnapshot  map[string][]string `json:"reaction_snapshot,omitempty"`
 }
 
 func (e Event) JSON() ([]byte, error) {

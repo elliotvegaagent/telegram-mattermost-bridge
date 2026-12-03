@@ -236,3 +236,29 @@ sizes depend on Rocket.Chat server settings.
 When the credential account is also used manually, identical reactions by that
 same account cannot be attributed independently. Use a separate account for
 conversation if independent reaction ownership is required.
+
+### Rocket.Chat recovery and delivery ordering
+
+Source snapshots, versions, reaction changes and outbox jobs commit in one SQLite
+transaction. Replayed and stale snapshots do not create new deliveries. Recovery
+resolves parents before replies, including parents on other history pages. A
+Mattermost post created and edited during downtime is created from its current
+snapshot, including its initial attachments. A file metadata lookup failure defers
+acceptance of the snapshot until a successful retry.
+
+For RC routes, Mattermost posts are also reconciled through REST every 30 seconds
+using a separate watermark. An independent reaction scan handles at most 50
+linked posts per route per pass, with a durable cursor. Large histories take
+multiple passes. Telegram keeps its existing ingestion policy.
+
+Four workers serve independent conversations; each conversation has a shared
+ordering lane for both directions. Attachment-bearing deliveries share one slot
+to avoid multiplying in-memory file data. Waiting uploads do not occupy text
+workers. Replies and reactions to newly visible copies wait for their links to commit.
+Source deletion tombstones prevent buffered socket snapshots from resurrecting
+previously deleted messages.
+
+Long messages split at the Markdown structure: code, quotes and emphasis are
+rendered independently for every part. Oversized tables and unusual blocks fall
+back to readable literal text. Migrations run at startup; back up SQLite before
+upgrading. Do not rerun `init` for an upgrade.

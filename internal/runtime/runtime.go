@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"sync"
 	"time"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
@@ -37,7 +38,7 @@ func NewParts(settings config.Settings, store *storage.Store, logger *slog.Logge
 	}
 	state := health.New(names...)
 	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 100, MaxIdleConnsPerHost: 20, IdleConnTimeout: 90 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	parts := Parts{Health: state, Mattermost: mattermost.New(client, settings.MMURL, settings.MMBotToken, settings.Routes, state.Callback("mattermost"), logger.With("adapter", "mattermost"))}
+	parts := Parts{Health: state, Mattermost: mattermost.New(client, settings.MMURL, settings.MMBotToken, settings.Routes, state.Callback("mattermost"), logger.With("adapter", "mattermost"), store)}
 	if routes := settings.For(model.Telegram); len(routes) > 0 {
 		parts.Telegram = telegram.New(client, settings.TGBotToken, settings.TGAPIBase, routes, state.Callback("telegram"), logger.With("adapter", "telegram"))
 	}
@@ -141,7 +142,7 @@ func Initialize(ctx context.Context, settings config.Settings, store *storage.St
 		return nil, err
 	}
 	for _, r := range settings.For(model.RocketChat) {
-		for _, prefix := range []string{"rocketchat_start_ms:", "rocketchat_checkpoint_ms:"} {
+		for _, prefix := range []string{"mattermost_start_ms:", "rocketchat_start_ms:", "rocketchat_checkpoint_ms:"} {
 			if err = store.SetState(ctx, prefix+r.ID, strconv.FormatInt(now, 10)); err != nil {
 				return nil, err
 			}
@@ -324,15 +325,18 @@ func Run(ctx context.Context, settings config.Settings, store *storage.Store, lo
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	errors := make(chan error, 5)
-	go func() { errors <- gw.Run(runCtx) }()
+	var tasks sync.WaitGroup
+	start := func(fn func() error) { tasks.Add(1); go func() { defer tasks.Done(); errors <- fn() }() }
+	defer func() { cancel(); tasks.Wait() }()
+	start(func() error { return gw.Run(runCtx) })
 	if parts.Telegram != nil {
-		go func() { errors <- parts.Telegram.RunPolling(runCtx, offset, tgID, gw.Accept) }()
+		start(func() error { return parts.Telegram.RunPolling(runCtx, offset, tgID, gw.Accept) })
 	}
 	if parts.RocketChat != nil {
-		go func() { errors <- parts.RocketChat.Run(runCtx, gw.Accept) }()
+		start(func() error { return parts.RocketChat.Run(runCtx, gw.Accept) })
 	}
-	go func() { errors <- parts.Mattermost.RunWebSocket(runCtx, checkpoints, mmMe.ID, gw.Accept) }()
-	go func() { errors <- health.RunServer(runCtx, settings.HTTPBind, health.Handler(parts.Health, store)) }()
+	start(func() error { return parts.Mattermost.RunWebSocket(runCtx, checkpoints, mmMe.ID, gw.Accept) })
+	start(func() error { return health.RunServer(runCtx, settings.HTTPBind, health.Handler(parts.Health, store)) })
 	select {
 	case <-ctx.Done():
 		cancel()

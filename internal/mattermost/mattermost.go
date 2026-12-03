@@ -29,23 +29,31 @@ import (
 type HealthCallback func(bool)
 type AcceptFunc func(context.Context, model.Event) (bool, error)
 
-type Adapter struct {
-	client          *http.Client
-	baseURL         string
-	apiBase         string
-	token           string
-	channelIDs      map[string]string
-	rocketRoutes    map[string]bool
-	routesByChannel map[string]string
-	health          HealthCallback
-	log             *slog.Logger
-	mu              sync.Mutex
-	users           map[string]User
-	selfUserID      string
-	clientConfig    map[string]string
+type RecoveryStore interface {
+	GetState(context.Context, string, string) (string, error)
+	LinkedMattermostPosts(context.Context, string, string, int) ([]string, error)
+	SetState(context.Context, string, string) error
 }
 
-func New(client *http.Client, baseURL, token string, routes []config.Route, health HealthCallback, logger *slog.Logger) *Adapter {
+type Adapter struct {
+	recoveryStore    RecoveryStore
+	reactionIngestMu sync.Mutex
+	client           *http.Client
+	baseURL          string
+	apiBase          string
+	token            string
+	channelIDs       map[string]string
+	rocketRoutes     map[string]bool
+	routesByChannel  map[string]string
+	health           HealthCallback
+	log              *slog.Logger
+	mu               sync.Mutex
+	users            map[string]User
+	selfUserID       string
+	clientConfig     map[string]string
+}
+
+func New(client *http.Client, baseURL, token string, routes []config.Route, health HealthCallback, logger *slog.Logger, recovery ...RecoveryStore) *Adapter {
 	if client == nil {
 		client = &http.Client{}
 	}
@@ -63,7 +71,11 @@ func New(client *http.Client, baseURL, token string, routes []config.Route, heal
 		routesByChannel[route.MMChannelID] = route.ID
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	return &Adapter{client: client, baseURL: baseURL, apiBase: baseURL + "/api/v4", token: token, channelIDs: channelIDs, routesByChannel: routesByChannel, rocketRoutes: rocketRoutes, health: health, log: logger, users: map[string]User{}}
+	var recoveryStore RecoveryStore
+	if len(recovery) > 0 {
+		recoveryStore = recovery[0]
+	}
+	return &Adapter{recoveryStore: recoveryStore, client: client, baseURL: baseURL, apiBase: baseURL + "/api/v4", token: token, channelIDs: channelIDs, routesByChannel: routesByChannel, rocketRoutes: rocketRoutes, health: health, log: logger, users: map[string]User{}}
 }
 func (a *Adapter) Platform() model.Platform { return model.Mattermost }
 
@@ -154,18 +166,19 @@ type PostMetadata struct {
 	Files []FileInfo `json:"files"`
 }
 type Post struct {
-	ID        string       `json:"id"`
-	ChannelID string       `json:"channel_id"`
-	UserID    string       `json:"user_id"`
-	RootID    string       `json:"root_id"`
-	Message   string       `json:"message"`
-	Type      string       `json:"type"`
-	CreateAt  int64        `json:"create_at"`
-	UpdateAt  int64        `json:"update_at"`
-	EditAt    int64        `json:"edit_at"`
-	DeleteAt  int64        `json:"delete_at"`
-	FileIDs   []string     `json:"file_ids"`
-	Metadata  PostMetadata `json:"metadata"`
+	Props     map[string]any `json:"props"`
+	ID        string         `json:"id"`
+	ChannelID string         `json:"channel_id"`
+	UserID    string         `json:"user_id"`
+	RootID    string         `json:"root_id"`
+	Message   string         `json:"message"`
+	Type      string         `json:"type"`
+	CreateAt  int64          `json:"create_at"`
+	UpdateAt  int64          `json:"update_at"`
+	EditAt    int64          `json:"edit_at"`
+	DeleteAt  int64          `json:"delete_at"`
+	FileIDs   []string       `json:"file_ids"`
+	Metadata  PostMetadata   `json:"metadata"`
 }
 type Reaction struct {
 	UserID    string `json:"user_id"`
@@ -244,7 +257,10 @@ func (a *Adapter) GetPostFiles(ctx context.Context, id string) ([]FileInfo, erro
 func (a *Adapter) CatchUp(ctx context.Context, checkpoints map[string]int64) ([]Post, error) {
 	byID := map[string]Post{}
 	for routeID, channelID := range a.channelIDs {
-		since := checkpoints[routeID]
+		since, selected := checkpoints[routeID]
+		if !selected {
+			continue
+		}
 		var result struct {
 			Posts map[string]Post `json:"posts"`
 		}
@@ -272,6 +288,20 @@ func (a *Adapter) EventFromPost(ctx context.Context, post Post, kind model.Event
 	checkpoint := max64(post.CreateAt, max64(post.UpdateAt, post.DeleteAt))
 	routeID, routeOK := a.routesByChannel[post.ChannelID]
 	ignored := !routeOK || post.UserID == selfUserID || post.Type != ""
+	if !ignored && a.rocketRoutes[routeID] && a.recoveryStore != nil {
+		start, err := a.recoveryStore.GetState(ctx, "mattermost_start_ms:"+routeID, "")
+		if err != nil {
+			return model.Event{}, err
+		}
+		if start == "" {
+			start, err = a.recoveryStore.GetState(ctx, "rocketchat_start_ms:"+routeID, "0")
+			if err != nil {
+				return model.Event{}, err
+			}
+		}
+		startMS, _ := strconv.ParseInt(start, 10, 64)
+		ignored = post.CreateAt < startMS
+	}
 	checkpointValue := strconv.FormatInt(checkpoint, 10)
 	if ignored {
 		return model.Event{EventID: fmt.Sprintf("mm:%s:ignored:%d", fallback(post.ID, strconv.FormatInt(checkpoint, 10)), checkpoint), Platform: model.Mattermost, Kind: model.Ignored, MessageID: fallback(post.ID, strconv.FormatInt(checkpoint, 10)), MessageIDs: []string{fallback(post.ID, strconv.FormatInt(checkpoint, 10))}, AuthorID: post.UserID, AuthorName: "ignored", RouteID: routeOrIgnored(routeID, routeOK), CheckpointKey: checkpointKey(routeID, routeOK), CheckpointValue: valueOrNil(checkpointValue, routeOK)}, nil
@@ -287,10 +317,14 @@ func (a *Adapter) EventFromPost(ctx context.Context, post Post, kind model.Event
 	if len(files) == 0 && len(post.FileIDs) > 0 {
 		if fetched, fetchErr := a.GetPostFiles(ctx, post.ID); fetchErr == nil {
 			files = fetched
+		} else if a.rocketRoutes[routeID] && (kind == model.Message || kind == model.Edit) {
+			// An incomplete authoritative snapshot would permanently lose files:
+			// later snapshots become text-only edits of the already delivered copy.
+			return model.Event{}, fetchErr
 		}
 	}
 	attachments := []model.Attachment{}
-	if kind == model.Message {
+	if kind == model.Message || (a.rocketRoutes[routeID] && kind == model.Edit) {
 		for _, info := range files {
 			if info.ID == "" {
 				continue
@@ -308,7 +342,22 @@ func (a *Adapter) EventFromPost(ctx context.Context, post Post, kind model.Event
 	case model.Delete:
 		suffix = fmt.Sprintf("delete:%d", max64(post.DeleteAt, post.UpdateAt))
 	}
-	return model.Event{EventID: "mm:" + post.ID + ":" + suffix, Platform: model.Mattermost, Kind: kind, MessageID: post.ID, MessageIDs: []string{post.ID}, AuthorID: post.UserID, AuthorName: mmAuthorName(user), RouteID: routeID, AuthorUsername: user.Username, Text: post.Message, RootID: post.RootID, CreatedAtMS: post.CreateAt, Attachments: attachments, CheckpointKey: "mattermost_checkpoint_ms:" + routeID, CheckpointValue: &checkpointValue}, nil
+	e := model.Event{EventID: "mm:" + post.ID + ":" + suffix, Platform: model.Mattermost, Kind: kind, MessageID: post.ID, MessageIDs: []string{post.ID}, AuthorID: post.UserID, AuthorName: mmAuthorName(user), RouteID: routeID, AuthorUsername: user.Username, Text: post.Message, RootID: post.RootID, CreatedAtMS: post.CreateAt, Attachments: attachments, CheckpointKey: "mattermost_checkpoint_ms:" + routeID, CheckpointValue: &checkpointValue}
+	if a.rocketRoutes[routeID] && (kind == model.Message || kind == model.Edit) {
+		e.EventID = "mm:" + post.ID + ":message"
+		e.Snapshot = &model.SourceSnapshot{VersionMS: checkpoint}
+		if post.RootID != "" {
+			var parent Post
+			if err := a.jsonRequest(ctx, "GET", "/posts/"+url.PathEscape(post.RootID), nil, nil, &parent, 30*time.Second); err != nil {
+				if err.Error() != "Mattermost HTTP 404" {
+					return model.Event{}, err
+				}
+			} else if parent.UserID == selfUserID && parent.Props["bridge_route_id"] == routeID {
+				e.DependencyEventID, _ = parent.Props["bridge_event_id"].(string)
+			}
+		}
+	}
+	return e, nil
 }
 
 func (a *Adapter) EventFromReaction(reaction Reaction, kind model.EventKind, channelID, selfUserID string) model.Event {
@@ -327,6 +376,18 @@ func (a *Adapter) EventFromReaction(reaction Reaction, kind model.EventKind, cha
 }
 
 func (a *Adapter) RunWebSocket(ctx context.Context, initial map[string]int64, selfUserID string, accept AcceptFunc) error {
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	recovered := make(chan struct{})
+	go func() {
+		defer close(recovered)
+		var wg sync.WaitGroup
+		wg.Add(2)
+		go func() { defer wg.Done(); a.runPostRecovery(ctx, selfUserID, accept) }()
+		go func() { defer wg.Done(); a.runReactionRecovery(ctx, selfUserID, accept) }()
+		wg.Wait()
+	}()
+	defer func() { cancel(); <-recovered }()
 	checkpoints := map[string]int64{}
 	for id, value := range initial {
 		checkpoints[id] = value
@@ -455,7 +516,12 @@ func (a *Adapter) consumeSocket(ctx context.Context, checkpoints map[string]int6
 			if payload.Event == "reaction_removed" {
 				kind = model.ReactionRemoved
 			}
-			if _, err := accept(ctx, a.EventFromReaction(reaction, kind, channelID, selfUserID)); err != nil {
+			e := a.EventFromReaction(reaction, kind, channelID, selfUserID)
+			if a.rocketRoutes[e.RouteID] && e.Kind != model.Ignored {
+				if err := a.reconcilePostReactions(ctx, e.RouteID, e.MessageID, selfUserID, accept); err != nil {
+					return err
+				}
+			} else if _, err := accept(ctx, e); err != nil {
 				return err
 			}
 		}
@@ -593,6 +659,8 @@ func (a *Adapter) Send(ctx context.Context, event model.Event, delivery model.De
 		if err != nil {
 			return err
 		}
+		props["bridge_event_id"] = event.EventID
+		props["bridge_route_id"] = event.RouteID
 		body := map[string]any{"channel_id": channelID, "message": item.text, "props": props}
 		if rootID != "" {
 			body["root_id"] = rootID

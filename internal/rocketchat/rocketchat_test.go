@@ -40,7 +40,7 @@ func testAdapter(t *testing.T, handler http.HandlerFunc) (*Adapter, *storage.Sto
 	return a, s
 }
 func TestNormalizeEJSONEditsReactionsAndFiles(t *testing.T) {
-	a, _ := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
+	a, s := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
 	if err := a.store.SetState(context.Background(), "rc_managed_reactions:room:one", `{"Names":{"👍":true},"BeforeVersion":1}`); err != nil {
 		t.Fatal(err)
 	}
@@ -50,7 +50,7 @@ func TestNormalizeEJSONEditsReactionsAndFiles(t *testing.T) {
 		t.Fatal(err)
 	}
 	var events []model.Event
-	accept := func(_ context.Context, e model.Event) (bool, error) { events = append(events, e); return true, nil }
+	accept := captureReceipts(t, s, &events)
 	for i := 0; i < 2; i++ {
 		if err := a.acceptMessage(context.Background(), m, accept); err != nil {
 			t.Fatal(err)
@@ -93,16 +93,16 @@ func TestNormalizeEJSONEditsReactionsAndFiles(t *testing.T) {
 	}
 }
 func TestOwnMessageStillRelaysHumanReactions(t *testing.T) {
-	a, _ := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
+	a, s := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
 	if err := a.store.SetState(context.Background(), "rc_owned:room:copy", "true"); err != nil {
 		t.Fatal(err)
 	}
 	var m Message
 	json.Unmarshal([]byte(`{"_id":"copy","rid":"room","msg":"bridge text","u":{"_id":"bot"},"ts":"2026-01-01T00:00:00Z","_updatedAt":"2026-01-01T00:00:01Z","reactions":{"heart":{"usernames":["person"]}}}`), &m)
-	var kinds []model.EventKind
-	err := a.acceptMessage(context.Background(), m, func(_ context.Context, e model.Event) (bool, error) { kinds = append(kinds, e.Kind); return true, nil })
-	if err != nil || len(kinds) != 1 || kinds[0] != model.Reactions {
-		t.Fatalf("%v %v", kinds, err)
+	var events []model.Event
+	err := a.acceptMessage(context.Background(), m, captureReceipts(t, s, &events))
+	if err != nil || len(events) != 1 || events[0].Kind != model.Reactions {
+		t.Fatalf("%v %v", events, err)
 	}
 }
 

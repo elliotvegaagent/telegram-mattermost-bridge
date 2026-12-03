@@ -28,9 +28,10 @@ import (
 )
 
 type StateStore interface {
+	SourceVersion(context.Context, string, model.Platform, string) (int64, error)
 	GetState(context.Context, string, string) (string, error)
 	SetState(context.Context, string, string) error
-	HasEvent(context.Context, string) (bool, error)
+	HasSourceMessage(context.Context, string, model.Platform, string) (bool, error)
 	IsBridgeCopy(context.Context, string, model.Platform, string) (bool, error)
 	MirroredPeerReactions(context.Context, string, string) ([]string, error)
 }
@@ -262,6 +263,9 @@ func (a *Adapter) sendText(ctx context.Context, event model.Event, room, root, t
 	if err := a.store.SetState(ctx, "rc_owned:"+room+":"+id, "true"); err != nil {
 		return Message{}, err
 	}
+	if err := a.store.SetState(ctx, "rc_owned_event:"+room+":"+id, event.EventID); err != nil {
+		return Message{}, err
+	}
 	if existing, err := a.getMessage(ctx, id); err == nil && existing.ID != "" {
 		if existing.Room != room || existing.User.ID != a.userID {
 			return Message{}, model.Permanent("Rocket.Chat message ID collision")
@@ -289,11 +293,7 @@ func (a *Adapter) Send(ctx context.Context, e model.Event, d model.DeliveryConte
 		return model.Permanent("unknown Rocket.Chat route")
 	}
 	e.Kind = model.Message
-	text := textutil.Render(e, model.RocketChat, d.UnknownReplyQuote, true)
-	if len(warnings) > 0 {
-		text += "\n⚠️ " + strings.Join(warnings, "; ")
-	}
-	chunks := textutil.Split(text, 4000)
+	chunks := textutil.RocketParts(e, d.UnknownReplyQuote, warnings, 4000)
 	root := d.AnchorID
 	for i, chunk := range chunks {
 		if i < completed {

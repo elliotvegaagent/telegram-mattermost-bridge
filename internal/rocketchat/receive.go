@@ -3,6 +3,7 @@ package rocketchat
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"sort"
@@ -17,7 +18,71 @@ import (
 
 type AcceptFunc func(context.Context, model.Event) (bool, error)
 
+// Resolve source dependencies before enqueueing. REST pages and socket delivery
+// can contain a reply before its root; enqueue order alone is not causal order.
 func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFunc) error {
+	route, ok := a.rooms[m.Room]
+	if !ok || m.ID == "" {
+		return nil
+	}
+	chain := []Message{m}
+	seen := map[string]bool{m.ID: true}
+	quote := ""
+	for current := m; current.Thread != ""; {
+		known, err := a.store.HasSourceMessage(ctx, route, model.RocketChat, current.Thread)
+		if err != nil {
+			return err
+		}
+		linked, err := a.store.IsBridgeCopy(ctx, route, model.RocketChat, current.Thread)
+		if err != nil {
+			return err
+		}
+		if known || linked {
+			break
+		}
+		if seen[current.Thread] || len(chain) >= 32 {
+			_, err = accept(ctx, model.Event{EventID: "rc:" + m.Room + ":" + m.ID + ":invalid-parent", Platform: model.RocketChat, RouteID: route, MessageID: m.ID, Kind: model.Unsupported, ContentType: "thread", DiagnosticReason: "invalid_parent_chain"})
+			return err
+		}
+		parent, err := a.getMessage(ctx, current.Thread)
+		if err != nil {
+			var ae *apiError
+			if errors.As(err, &ae) && (ae.status == 400 || ae.status == 404) {
+				break
+			}
+			return err
+		}
+		if parent.ID != current.Thread || parent.Room != m.Room {
+			return model.Permanent("Rocket.Chat parent outside source room")
+		}
+		if len(chain) == 1 {
+			quote = parent.Text
+		}
+		start, err := a.store.GetState(ctx, "rocketchat_start_ms:"+route, "0")
+		if err != nil {
+			return err
+		}
+		startMS, _ := strconv.ParseInt(start, 10, 64)
+		if parent.TS.UnixMilli() < startMS {
+			break
+		}
+		chain = append(chain, parent)
+		seen[parent.ID] = true
+		current = parent
+	}
+	for i := len(chain) - 1; i >= 0; i-- {
+		q := ""
+		if i == 0 {
+			q = quote
+		}
+		if err := a.acceptSnapshot(ctx, chain[i], q, accept); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Adapter) acceptSnapshot(ctx context.Context, m Message, quote string, accept AcceptFunc) error {
 	a.reactionMu.Lock()
 	defer a.reactionMu.Unlock()
 	route, ok := a.rooms[m.Room]
@@ -37,23 +102,11 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 	if m.Updated.IsZero() {
 		version = m.TS.UnixMilli()
 	}
-	stateKey := "rc_seen:" + route + ":" + m.ID
-	old, err := a.store.GetState(ctx, stateKey, "")
+	previousVersion, err := a.store.SourceVersion(ctx, route, model.RocketChat, m.ID)
 	if err != nil {
 		return err
 	}
-	var previous struct {
-		Accepted  bool
-		Version   int64
-		Content   string
-		Reactions string
-	}
-	if old != "" {
-		if err = json.Unmarshal([]byte(old), &previous); err != nil {
-			return err
-		}
-	}
-	if version < previous.Version {
+	if version < previousVersion {
 		return nil
 	}
 	e := model.Event{Platform: model.RocketChat, RouteID: route, MessageID: m.ID, MessageIDs: []string{m.ID}, AuthorID: m.User.ID, AuthorName: m.User.Name, AuthorUsername: m.User.Username, Text: m.Text, RootID: m.Thread, ReplyToID: m.Thread, CreatedAtMS: m.TS.UnixMilli(), Kind: model.Message}
@@ -89,45 +142,38 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 			e.Attachments = append(e.Attachments, file)
 		}
 	}
-	content := hash([]any{e.Text, e.Attachments})
 	own, err := a.isBridgeMessage(ctx, route, m)
 	if err != nil {
 		return err
 	}
-	messageEventID := "rc:" + m.Room + ":" + m.ID + ":message"
-	if !previous.Accepted && previous.Content != "" {
-		previous.Accepted, err = a.store.HasEvent(ctx, messageEventID)
+	e.ReplyQuote = quote
+	if m.Thread != "" {
+		dependency, err := a.store.GetState(ctx, "rc_owned_event:"+m.Room+":"+m.Thread, "")
 		if err != nil {
 			return err
 		}
+		e.DependencyEventID = dependency
 	}
-	if !own && (content != previous.Content || !previous.Accepted) {
-		e.EventID = "rc:" + m.Room + ":" + m.ID + ":message"
-		if previous.Accepted {
-			e.Kind = model.Edit
-			e.EventID = fmt.Sprintf("rc:%s:%s:edit:%d:%s", m.Room, m.ID, version, content)
-		}
-		if m.Type != "" {
-			e.Kind = model.Ignored
-		}
-		if m.Type == "e2e" || (m.Type == "" && strings.TrimSpace(e.Text) == "" && len(e.Attachments) == 0) {
-			e.Kind = model.Unsupported
-			e.ContentType = m.Type
-			if e.ContentType == "" {
-				e.ContentType = "empty_or_unsupported"
-			}
-			e.DiagnosticReason = "no_supported_content"
-		}
-		if m.Thread != "" && previous.Content == "" {
-			parent, err := a.getMessage(ctx, m.Thread)
-			if err == nil {
-				e.ReplyQuote = parent.Text
-			}
-		}
-		if _, err = accept(ctx, e); err != nil {
+	if own {
+		// Reactions belong to this visible copy, not to its thread parent.
+		dependency, err := a.store.GetState(ctx, "rc_owned_event:"+m.Room+":"+m.ID, "")
+		if err != nil {
 			return err
 		}
-		previous.Accepted = true
+		e.DependencyEventID = dependency
+	}
+	e.EventID = "rc:" + m.Room + ":" + m.ID + ":message"
+	e.Snapshot = &model.SourceSnapshot{VersionMS: version, SuppressContent: own, IncludeReactions: true}
+	if m.Type != "" {
+		e.Kind = model.Ignored
+	}
+	if m.Type == "e2e" || (m.Type == "" && strings.TrimSpace(e.Text) == "" && len(e.Attachments) == 0) {
+		e.Kind = model.Unsupported
+		e.ContentType = m.Type
+		if e.ContentType == "" {
+			e.ContentType = "empty_or_unsupported"
+		}
+		e.DiagnosticReason = "no_supported_content"
 	}
 	claims, err := a.loadClaims(ctx, route, m)
 	if err != nil {
@@ -161,20 +207,9 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 		}
 		sort.Strings(snapshot[emoji])
 	}
-	reactions := hash(snapshot)
-	if reactions != previous.Reactions && (len(snapshot) > 0 || previous.Reactions != "") {
-		re := model.Event{EventID: fmt.Sprintf("rc:%s:%s:reactions:%d:%s", m.Room, m.ID, version, reactions), Platform: model.RocketChat, RouteID: route, MessageID: m.ID, Kind: model.Reactions, ReactionSnapshot: snapshot, CreatedAtMS: version}
-		if _, err = accept(ctx, re); err != nil {
-			return err
-		}
-	}
-	state, _ := json.Marshal(struct {
-		Accepted  bool
-		Version   int64
-		Content   string
-		Reactions string
-	}{previous.Accepted, version, content, reactions})
-	return a.store.SetState(ctx, stateKey, string(state))
+	e.ReactionSnapshot = snapshot
+	_, err = accept(ctx, e)
+	return err
 }
 func (a *Adapter) acceptDelete(ctx context.Context, route, id string, accept AcceptFunc) error {
 	if id == "" {

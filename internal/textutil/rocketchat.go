@@ -22,6 +22,10 @@ var rcLiteral = strings.NewReplacer("\\", "\\\\", "*", "\\*", "_", "\\_", "~", "
 func mattermostToRocket(value string) string {
 	source := []byte(value)
 	root := rocketMarkdown.Parser().Parse(text.NewReader(source))
+	return strings.TrimSpace(renderRocketNode(root, source))
+}
+
+func renderRocketNode(root ast.Node, source []byte) string {
 	var node func(ast.Node) string
 	children := func(n ast.Node) string { return "" }
 	children = func(n ast.Node) string {
@@ -135,7 +139,7 @@ func mattermostToRocket(value string) string {
 			return children(n)
 		}
 	}
-	return mmMention.ReplaceAllString(strings.TrimSpace(node(root)), "@\u200b$1")
+	return mmMention.ReplaceAllString(node(root), "@\u200b$1")
 }
 func rocketLink(label, destination string) string {
 	destination = html.UnescapeString(destination)

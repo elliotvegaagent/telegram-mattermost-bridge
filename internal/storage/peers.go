@@ -2,9 +2,18 @@ package storage
 
 import (
 	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 )
+
+func (s *Store) HasSourceMessage(ctx context.Context, route string, source model.Platform, id string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE route_id=? AND source=? AND source_message_id=? AND kind='message')", route, source, id).Scan(&exists)
+	return exists, err
+}
 
 func (s *Store) HasEvent(ctx context.Context, id string) (bool, error) {
 	var exists bool
@@ -100,9 +109,23 @@ func (s *Store) ImportLegacyLinks(ctx context.Context, r config.Route) error {
 	return err
 }
 func (s *Store) AddPeerLink(ctx context.Context, l model.PeerLink) error {
-	_, err := s.db.ExecContext(ctx, `INSERT OR IGNORE INTO peer_links(route_id,peer_platform,peer_room,mm_post_id,peer_message_id,mm_root_id,peer_root_id,origin,part_index) VALUES(?,?,?,?,?,?,?,?,?)`, l.RouteID, l.PeerPlatform, l.PeerRoom, l.MMPostID, l.PeerMessageID, l.MMRootID, l.PeerRootID, l.Origin, l.PartIndex)
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT OR IGNORE INTO peer_links(route_id,peer_platform,peer_room,mm_post_id,peer_message_id,mm_root_id,peer_root_id,origin,part_index) VALUES(?,?,?,?,?,?,?,?,?)`, l.RouteID, l.PeerPlatform, l.PeerRoom, l.MMPostID, l.PeerMessageID, l.MMRootID, l.PeerRootID, l.Origin, l.PartIndex)
+	if err != nil {
+		return err
+	}
+	// Joining the two platform roots also joins pending work into one serial lane.
+	_, err = tx.ExecContext(ctx, `UPDATE inbox_events SET ordering_key=? WHERE route_id=? AND ((source='mattermost' AND (source_root_id=? OR source_message_id=?)) OR (source=? AND (source_root_id=? OR source_message_id=?))) AND event_id IN (SELECT event_id FROM outbox_jobs WHERE state IN ('queued','retry','delivering'))`, "mattermost:"+l.MMRootID, l.RouteID, l.MMRootID, l.MMPostID, l.PeerPlatform, l.PeerRootID, l.PeerMessageID)
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
 }
+
 func (s *Store) PeerLinks(ctx context.Context, route string, p model.Platform, id string, root bool) ([]model.PeerLink, error) {
 	field := "peer_message_id"
 	if p == model.Mattermost {
@@ -129,4 +152,52 @@ func (s *Store) PeerLinks(ctx context.Context, route string, p model.Platform, i
 		result = append(result, l)
 	}
 	return result, rows.Err()
+}
+
+// Page only messages that belong to this route, including both originals and copies.
+func (s *Store) LinkedMattermostPosts(ctx context.Context, route, after string, limit int) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, "SELECT DISTINCT mm_post_id FROM peer_links WHERE route_id=? AND mm_post_id>? ORDER BY mm_post_id LIMIT ?", route, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err = rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
+}
+
+func (s *Store) SourceVersion(ctx context.Context, route string, source model.Platform, id string) (int64, error) {
+	var version int64
+	err := s.db.QueryRowContext(ctx, "SELECT version_ms FROM source_snapshots WHERE route_id=? AND source=? AND message_id=? AND stream=''", route, source, id).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		if source == model.RocketChat {
+			raw, er := s.GetState(ctx, "rc_seen:"+route+":"+id, "")
+			if er != nil {
+				return 0, er
+			}
+			if raw != "" {
+				var old struct{ Version int64 }
+				if er = json.Unmarshal([]byte(raw), &old); er != nil {
+					return 0, er
+				}
+				return old.Version, nil
+			}
+		}
+		return 0, nil
+	}
+	return version, err
+}
+func (s *Store) DependencyStatus(ctx context.Context, route, id string) (string, error) {
+	var status string
+	err := s.db.QueryRowContext(ctx, "SELECT status FROM inbox_events WHERE route_id=? AND event_id=?", route, id).Scan(&status)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return status, err
 }
