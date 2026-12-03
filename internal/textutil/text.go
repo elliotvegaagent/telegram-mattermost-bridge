@@ -52,16 +52,28 @@ func Render(event model.Event, target model.Platform, unknownQuote string, inclu
 	if marker != "" {
 		body = strings.TrimRight(marker+": "+body, ": ")
 	}
+	if target == model.RocketChat {
+		body = mattermostToRocket(body)
+		if !includeAuthor {
+			return body
+		}
+		author := mmMention.ReplaceAllString(rcLiteral.Replace(event.AuthorName), "@\u200b$1")
+		if body == "" {
+			return "_" + author + "_"
+		}
+		separator := " "
+		if rocketBlockStart(body) {
+			separator = "\n\n"
+		}
+		return "_" + author + ":_" + separator + body
+	}
 	var result string
 	if includeAuthor && event.Platform == model.Mattermost && target == model.Telegram {
 		result = strings.TrimRight(event.AuthorName+": "+body, ": ")
-	} else if includeAuthor && ((event.Platform == model.Telegram || event.Platform == model.RocketChat) && target == model.Mattermost || target == model.RocketChat) {
+	} else if includeAuthor && (event.Platform == model.Telegram || event.Platform == model.RocketChat) && target == model.Mattermost {
 		author := escapeMattermost(event.AuthorName)
 		if body == "" {
 			return "*" + author + "*"
-		}
-		if target == model.RocketChat {
-			return "_" + author + ":_ " + escapeMattermost(body)
 		}
 		return "*" + author + ":* " + escapeMattermost(body)
 	} else if includeAuthor {

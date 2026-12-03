@@ -6,6 +6,39 @@ import (
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 )
 
+func (s *Store) HasEvent(ctx context.Context, id string) (bool, error) {
+	var exists bool
+	err := s.db.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM inbox_events WHERE event_id=?)", id).Scan(&exists)
+	return exists, err
+}
+func (s *Store) IsBridgeCopy(ctx context.Context, route string, p model.Platform, id string) (bool, error) {
+	field := "peer_message_id"
+	if p == model.Mattermost {
+		field = "mm_post_id"
+	}
+	var exists bool
+	err := s.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM peer_links WHERE route_id=? AND `+field+`=? AND origin!=?)`, route, id, p).Scan(&exists)
+	return exists, err
+}
+
+// Used once to adopt reactions created before explicit echo tracking existed.
+func (s *Store) MirroredPeerReactions(ctx context.Context, route, id string) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT r.emoji FROM reaction_state r JOIN peer_links l ON l.route_id=r.route_id AND l.mm_post_id=r.source_message_id WHERE r.source='mattermost' AND l.route_id=? AND l.peer_message_id=?`, route, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var result []string
+	for rows.Next() {
+		var emoji string
+		if err = rows.Scan(&emoji); err != nil {
+			return nil, err
+		}
+		result = append(result, emoji)
+	}
+	return result, rows.Err()
+}
+
 func (s *Store) EventStatus(ctx context.Context, id string) (string, error) {
 	var status string
 	err := s.db.QueryRowContext(ctx, "SELECT status FROM inbox_events WHERE event_id=?", id).Scan(&status)

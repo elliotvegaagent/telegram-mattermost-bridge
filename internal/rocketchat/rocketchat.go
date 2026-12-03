@@ -18,6 +18,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
@@ -29,8 +30,13 @@ import (
 type StateStore interface {
 	GetState(context.Context, string, string) (string, error)
 	SetState(context.Context, string, string) error
+	HasEvent(context.Context, string) (bool, error)
+	IsBridgeCopy(context.Context, string, model.Platform, string) (bool, error)
+	MirroredPeerReactions(context.Context, string, string) ([]string, error)
 }
 type Adapter struct {
+	// Serialize self-reaction attribution with outgoing reaction operations.
+	reactionMu          sync.Mutex
 	client              *http.Client
 	base, userID, token string
 	username            string // initialized before the worker starts
@@ -253,6 +259,9 @@ func (a *Adapter) getMessage(ctx context.Context, id string) (Message, error) {
 func hash(v any) string { b, _ := json.Marshal(v); return fmt.Sprintf("%x", sha256.Sum256(b)) }
 func (a *Adapter) sendText(ctx context.Context, event model.Event, room, root, text string, part int) (Message, error) {
 	id := "bridge-" + hash([]any{event.RouteID, event.EventID, part})[:40]
+	if err := a.store.SetState(ctx, "rc_owned:"+room+":"+id, "true"); err != nil {
+		return Message{}, err
+	}
 	if existing, err := a.getMessage(ctx, id); err == nil && existing.ID != "" {
 		if existing.Room != room || existing.User.ID != a.userID {
 			return Message{}, model.Permanent("Rocket.Chat message ID collision")
@@ -365,6 +374,11 @@ func (a *Adapter) Send(ctx context.Context, e model.Event, d model.DeliveryConte
 			Message Message `json:"message"`
 		}
 		body := map[string]any{"msg": "", "tmid": root}
+		// Persist ownership before confirmation: the socket can see the file
+		// message before the REST response and message link are saved.
+		if err = a.store.SetState(ctx, "rc_owned_file:"+r.RCRoomID+":"+fileID, "true"); err != nil {
+			return err
+		}
 		err = a.api(ctx, "POST", "rooms.mediaConfirm/"+url.PathEscape(r.RCRoomID)+"/"+url.PathEscape(fileID), body, &confirmed)
 		if err != nil {
 			return err
@@ -508,6 +522,8 @@ func (a *Adapter) Delete(ctx context.Context, e model.Event, ids []string) error
 	return nil
 }
 func (a *Adapter) SyncReactions(ctx context.Context, e model.Event, id string, desired []string) error {
+	a.reactionMu.Lock()
+	defer a.reactionMu.Unlock()
 	m, err := a.getMessage(ctx, id)
 	if err != nil {
 		return err
@@ -515,29 +531,49 @@ func (a *Adapter) SyncReactions(ctx context.Context, e model.Event, id string, d
 	if m.Room != a.routes[e.RouteID].RCRoomID {
 		return model.Permanent("Rocket.Chat reaction outside route")
 	}
+	claims, err := a.loadClaims(ctx, e.RouteID, m)
+	if err != nil {
+		return err
+	}
 	wanted := map[string]bool{}
 	for _, emoji := range desired {
 		wanted[emoji] = true
 	}
-	keys := make([]string, 0, len(platform.MattermostByEmoji))
-	for emoji := range platform.MattermostByEmoji {
+	current := a.selfReactions(m)
+	names := platform.ReactionNames(model.RocketChat)
+	keys := make([]string, 0, len(names))
+	for emoji := range names {
 		keys = append(keys, emoji)
 	}
 	sort.Strings(keys)
 	for _, emoji := range keys {
-		name := platform.MattermostByEmoji[emoji]
-		current := false
-		for key, value := range m.Reactions {
-			if strings.Trim(key, ":") == name {
-				for _, u := range value.Usernames {
-					if u == a.username {
-						current = true
+		if wanted[emoji] {
+			if current[emoji] {
+				continue
+			} // Do not claim a reaction a person already placed.
+			claims.Names[emoji] = true
+			claims.BeforeVersion = m.Updated.UnixMilli()
+			if err = a.saveClaims(ctx, m, claims); err != nil {
+				return err
+			}
+			if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": names[emoji], "shouldReact": true}, nil); err != nil {
+				var delivery *model.DeliveryError
+				if errors.As(err, &delivery) && !delivery.Retryable {
+					delete(claims.Names, emoji)
+					if saveErr := a.saveClaims(ctx, m, claims); saveErr != nil {
+						return saveErr
 					}
 				}
+				return err
 			}
-		}
-		if wanted[emoji] != current {
-			if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": name, "shouldReact": wanted[emoji]}, nil); err != nil {
+		} else if claims.Names[emoji] {
+			if current[emoji] {
+				if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": names[emoji], "shouldReact": false}, nil); err != nil {
+					return err
+				}
+			}
+			delete(claims.Names, emoji)
+			if err = a.saveClaims(ctx, m, claims); err != nil {
 				return err
 			}
 		}

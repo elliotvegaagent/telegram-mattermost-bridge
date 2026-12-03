@@ -4,6 +4,7 @@ go 1.24.0
 
 require (
 	github.com/gorilla/websocket v1.5.3
+	github.com/yuin/goldmark v1.8.7
 	modernc.org/sqlite v1.39.1
 )
 

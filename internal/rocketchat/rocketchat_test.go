@@ -41,6 +41,9 @@ func testAdapter(t *testing.T, handler http.HandlerFunc) (*Adapter, *storage.Sto
 }
 func TestNormalizeEJSONEditsReactionsAndFiles(t *testing.T) {
 	a, _ := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
+	if err := a.store.SetState(context.Background(), "rc_managed_reactions:room:one", `{"Names":{"👍":true},"BeforeVersion":1}`); err != nil {
+		t.Fatal(err)
+	}
 	var m Message
 	raw := `{"_id":"one","rid":"room","msg":"Hello @all","ts":{"$date":1000},"_updatedAt":{"$date":2000},"u":{"_id":"person","username":"alice","name":"Alice"},"file":{"_id":"original","name":"a.png","size":3,"type":"image/png"},"files":[{"_id":"preview","name":"thumb.png"}],"attachments":[{"type":"file","title":"a.png","title_link":"/file-upload/original/a.png"}],"reactions":{":+1:":{"usernames":["bob","bridge"]}}}`
 	if err := json.Unmarshal([]byte(raw), &m); err != nil {
@@ -91,6 +94,9 @@ func TestNormalizeEJSONEditsReactionsAndFiles(t *testing.T) {
 }
 func TestOwnMessageStillRelaysHumanReactions(t *testing.T) {
 	a, _ := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
+	if err := a.store.SetState(context.Background(), "rc_owned:room:copy", "true"); err != nil {
+		t.Fatal(err)
+	}
 	var m Message
 	json.Unmarshal([]byte(`{"_id":"copy","rid":"room","msg":"bridge text","u":{"_id":"bot"},"ts":"2026-01-01T00:00:00Z","_updatedAt":"2026-01-01T00:00:01Z","reactions":{"heart":{"usernames":["person"]}}}`), &m)
 	var kinds []model.EventKind
@@ -314,5 +320,43 @@ func TestWebSocketLoginSubscriptionsAndDelivery(t *testing.T) {
 	defer mu.Unlock()
 	if subscriptions != 2 {
 		t.Fatal(subscriptions)
+	}
+}
+
+func TestReplyAttachmentKeepsExistingThread(t *testing.T) {
+	a, _ := testAdapter(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/chat.getMessage":
+			http.Error(w, "missing", 404)
+		case "/api/v1/chat.sendMessage":
+			var body struct {
+				Message Message `json:"message"`
+			}
+			json.NewDecoder(r.Body).Decode(&body)
+			if body.Message.Thread != "existing-root" {
+				t.Error("text lost thread")
+			}
+			json.NewEncoder(w).Encode(map[string]any{"success": true, "message": body.Message})
+		case "/api/v1/rooms.media/room":
+			w.Write([]byte(`{"success":true,"file":{"_id":"file"}}`))
+		case "/api/v1/rooms.mediaConfirm/room/file":
+			var body map[string]any
+			json.NewDecoder(r.Body).Decode(&body)
+			if body["tmid"] != "existing-root" {
+				t.Error("attachment lost thread")
+			}
+			w.Write([]byte(`{"success":true,"message":{"_id":"file-copy"}}`))
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+	})
+	err := a.Send(context.Background(), model.Event{EventID: "file-reply", RouteID: "rc", AuthorName: "Alice", Text: "Reply"}, model.DeliveryContext{AnchorID: "existing-root"}, []model.MaterializedAttachment{{FileName: "image.png", MimeType: "image/png", Data: []byte("PNG")}}, nil, 0, func(m model.SentMessage) error {
+		if m.RootID != "existing-root" {
+			t.Error("saved incorrect root")
+		}
+		return nil
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
 	}
 }

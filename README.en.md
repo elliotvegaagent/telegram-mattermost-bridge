@@ -192,8 +192,9 @@ Deploy it as a separate container with its own database to leave an existing
 Telegram deployment unchanged. Each Mattermost channel belongs to one route.
 
 Copy `.env.rocketchat.example` to `.env.rocketchat` and fill in credentials and
-room/channel IDs. Both service accounts must be channel members. Reserve the
-Rocket.Chat account for the bridge: its own messages are ignored to prevent loops.
+room/channel IDs. Both service accounts must be channel members. Manual messages from the
+Rocket.Chat credential account are supported: only bridge-owned copies are
+suppressed, using persisted identifiers rather than author identity alone.
 
 ```sh
 docker compose -p rocketchat-bridge -f compose.rocketchat.yaml build
@@ -211,7 +212,7 @@ History before initialization is excluded. Roll back by stopping only this
 Compose project. Never share one SQLite database between worker processes.
 
 Includes text, photos/files, captions, threads, silent text edits, deletion of
-bridge-owned copies, and eight basic reactions. Authors appear as italic prefixes
+bridge-owned copies, and reactions 👍 👎 ❤️ 🔥 🎉 ✅ 👀 😂 🆗 👌. Authors appear as italic prefixes
 in both directions. Reactions are aggregated under the service account, not per
 participant. Deleting a copy never deletes the original. Roots with replies remain
 as deletion placeholders; obsolete chunks of shortened text edits remain as
@@ -226,3 +227,12 @@ Delivery remains at-least-once. Text uses a stable client `_id`; upload retries
 look for an already confirmed file message in the thread. A crash between a
 Mattermost send and persisting its result may still produce a duplicate.
 Keep real endpoints, route IDs and credentials exclusively in private env files.
+
+Mattermost Markdown is converted to the Rocket.Chat dialect: bold, italic,
+strikethrough, quotes, lists, links, inline and fenced code. Files sent using
+Reply stay in the corresponding thread. Allowed attachment MIME types and
+sizes depend on Rocket.Chat server settings.
+
+When the credential account is also used manually, identical reactions by that
+same account cannot be attributed independently. Use a separate account for
+conversation if independent reaction ownership is required.

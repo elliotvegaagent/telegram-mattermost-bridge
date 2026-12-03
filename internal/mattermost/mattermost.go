@@ -35,6 +35,7 @@ type Adapter struct {
 	apiBase         string
 	token           string
 	channelIDs      map[string]string
+	rocketRoutes    map[string]bool
 	routesByChannel map[string]string
 	health          HealthCallback
 	log             *slog.Logger
@@ -55,12 +56,14 @@ func New(client *http.Client, baseURL, token string, routes []config.Route, heal
 		logger = slog.Default()
 	}
 	channelIDs, routesByChannel := map[string]string{}, map[string]string{}
+	rocketRoutes := map[string]bool{}
 	for _, route := range routes {
 		channelIDs[route.ID] = route.MMChannelID
+		rocketRoutes[route.ID] = route.Peer() == model.RocketChat
 		routesByChannel[route.MMChannelID] = route.ID
 	}
 	baseURL = strings.TrimRight(baseURL, "/")
-	return &Adapter{client: client, baseURL: baseURL, apiBase: baseURL + "/api/v4", token: token, channelIDs: channelIDs, routesByChannel: routesByChannel, health: health, log: logger, users: map[string]User{}}
+	return &Adapter{client: client, baseURL: baseURL, apiBase: baseURL + "/api/v4", token: token, channelIDs: channelIDs, routesByChannel: routesByChannel, rocketRoutes: rocketRoutes, health: health, log: logger, users: map[string]User{}}
 }
 func (a *Adapter) Platform() model.Platform { return model.Mattermost }
 
@@ -310,7 +313,11 @@ func (a *Adapter) EventFromPost(ctx context.Context, post Post, kind model.Event
 
 func (a *Adapter) EventFromReaction(reaction Reaction, kind model.EventKind, channelID, selfUserID string) model.Event {
 	routeID, routeOK := a.routesByChannel[channelID]
-	canonical, emojiOK := platform.EmojiByMattermost[reaction.EmojiName]
+	peer := model.Telegram
+	if a.rocketRoutes[routeID] {
+		peer = model.RocketChat
+	}
+	canonical, emojiOK := platform.ReactionEmoji(peer, reaction.EmojiName)
 	ignored := !routeOK || reaction.UserID == selfUserID || reaction.PostID == "" || !emojiOK
 	suffix := string(kind)
 	if ignored {
@@ -678,8 +685,9 @@ func (a *Adapter) SyncReactions(ctx context.Context, event model.Event, targetID
 	if err := a.jsonRequest(ctx, http.MethodGet, "/posts/"+targetID+"/reactions", nil, nil, &currentPayload, 30*time.Second); err != nil {
 		return err
 	}
+	names := platform.ReactionNames(event.Platform)
 	managed := map[string]bool{}
-	for _, name := range platform.MattermostByEmoji {
+	for _, name := range names {
 		managed[name] = true
 	}
 	current := map[string]bool{}
@@ -690,7 +698,7 @@ func (a *Adapter) SyncReactions(ctx context.Context, event model.Event, targetID
 	}
 	desired := map[string]bool{}
 	for _, reaction := range reactions {
-		if name, ok := platform.MattermostByEmoji[reaction]; ok {
+		if name, ok := names[reaction]; ok {
 			desired[name] = true
 		}
 	}

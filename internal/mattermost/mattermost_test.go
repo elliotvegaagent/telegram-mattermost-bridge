@@ -163,3 +163,29 @@ func TestRunWebSocketConsumesPostedEvent(t *testing.T) {
 		t.Fatal("websocket did not stop")
 	}
 }
+
+func TestRocketChatFileReplyKeepsMattermostRoot(t *testing.T) {
+	var posted map[string]any
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v4/config/client":
+			fmt.Fprint(w, `{}`)
+		case "/api/v4/files":
+			fmt.Fprint(w, `{"file_infos":[{"id":"uploaded"}]}`)
+		case "/api/v4/posts":
+			json.NewDecoder(r.Body).Decode(&posted)
+			fmt.Fprint(w, `{"id":"reply","root_id":"existing-root"}`)
+		default:
+			t.Errorf("unexpected endpoint %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	a := New(server.Client(), server.URL, "test", []config.Route{{ID: "rc", Type: "rocketchat", MMChannelID: "channel", RCRoomID: "room"}}, nil, nil)
+	err := a.Send(context.Background(), model.Event{RouteID: "rc", Platform: model.RocketChat, Text: "Reply"}, model.DeliveryContext{RootID: "existing-root"}, []model.MaterializedAttachment{{FileName: "image.png", MimeType: "image/png", Data: []byte("PNG")}}, nil, 0, func(model.SentMessage) error { return nil }, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if posted["root_id"] != "existing-root" || len(posted["file_ids"].([]any)) != 1 {
+		t.Fatalf("file reply root missing: %v", posted)
+	}
+}

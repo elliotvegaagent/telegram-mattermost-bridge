@@ -37,3 +37,34 @@ var EmojiByMattermost = func() map[string]string {
 	}
 	return result
 }()
+
+// Rocket.Chat routes additionally support the OK reactions commonly used there.
+// Keep the existing Telegram reaction set unchanged.
+func ReactionNames(peer model.Platform) map[string]string {
+	if peer != model.RocketChat {
+		return MattermostByEmoji
+	}
+	result := map[string]string{}
+	for k, v := range MattermostByEmoji {
+		result[k] = v
+	}
+	result["🆗"] = "ok"
+	result["👌"] = "ok_hand"
+	return result
+}
+func ReactionEmoji(peer model.Platform, name string) (string, bool) {
+	for emoji, n := range ReactionNames(peer) {
+		if name == n || name == emoji {
+			return emoji, true
+		}
+	}
+	if peer == model.RocketChat {
+		switch name {
+		case "thumbsup":
+			return "👍", true
+		case "thumbsdown":
+			return "👎", true
+		}
+	}
+	return "", false
+}

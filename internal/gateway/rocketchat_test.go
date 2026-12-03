@@ -62,13 +62,22 @@ func TestRocketChatRouteThreadsOwnershipAndRestart(t *testing.T) {
 	if inserted, err := g.Accept(ctx, e); err != nil || inserted {
 		t.Fatal("duplicate accepted")
 	}
-	reply := model.Event{EventID: "reply", RouteID: "rc", Platform: model.Mattermost, Kind: model.Message, MessageID: "mm-reply", RootID: "mattermost-1", Text: "Reply"}
+	reply := model.Event{EventID: "reply", RouteID: "rc", Platform: model.Mattermost, Kind: model.Message, MessageID: "mm-reply", RootID: "mattermost-1", Text: "Reply", Attachments: []model.Attachment{{FileID: "mm-file", FileName: "reply.png"}}}
 	if _, err = g.Accept(ctx, reply); err != nil {
 		t.Fatal(err)
 	}
 	deliver()
 	if rc.contextAt(0).AnchorID != "rc-root" {
 		t.Fatal(rc.contextAt(0))
+	}
+	// A file posted using Reply in RC must use the existing MM root too.
+	incomingFile := model.Event{EventID: "file-reply", RouteID: "rc", Platform: model.RocketChat, Kind: model.Message, MessageID: "rc-file", RootID: "rc-root", ReplyToID: "rc-root", Attachments: []model.Attachment{{FileID: "rc-file-url", FileName: "reply.png"}}}
+	if _, err = g.Accept(ctx, incomingFile); err != nil {
+		t.Fatal(err)
+	}
+	deliver()
+	if mm.contextAt(1).RootID != "mattermost-1" {
+		t.Fatal(mm.contextAt(1))
 	}
 	// Deleting a bridge copy in MM must never delete the user's RC original.
 	del := model.Event{EventID: "copy-delete", RouteID: "rc", Platform: model.Mattermost, Kind: model.Delete, MessageID: "mattermost-1"}

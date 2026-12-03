@@ -18,6 +18,8 @@ import (
 type AcceptFunc func(context.Context, model.Event) (bool, error)
 
 func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFunc) error {
+	a.reactionMu.Lock()
+	defer a.reactionMu.Unlock()
 	route, ok := a.rooms[m.Room]
 	if !ok || m.ID == "" {
 		return nil
@@ -41,6 +43,7 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 		return err
 	}
 	var previous struct {
+		Accepted  bool
 		Version   int64
 		Content   string
 		Reactions string
@@ -87,10 +90,20 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 		}
 	}
 	content := hash([]any{e.Text, e.Attachments})
-	own := m.User.ID == a.userID
-	if !own && content != previous.Content {
+	own, err := a.isBridgeMessage(ctx, route, m)
+	if err != nil {
+		return err
+	}
+	messageEventID := "rc:" + m.Room + ":" + m.ID + ":message"
+	if !previous.Accepted && previous.Content != "" {
+		previous.Accepted, err = a.store.HasEvent(ctx, messageEventID)
+		if err != nil {
+			return err
+		}
+	}
+	if !own && (content != previous.Content || !previous.Accepted) {
 		e.EventID = "rc:" + m.Room + ":" + m.ID + ":message"
-		if previous.Content != "" {
+		if previous.Accepted {
 			e.Kind = model.Edit
 			e.EventID = fmt.Sprintf("rc:%s:%s:edit:%d:%s", m.Room, m.ID, version, content)
 		}
@@ -114,15 +127,35 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 		if _, err = accept(ctx, e); err != nil {
 			return err
 		}
+		previous.Accepted = true
+	}
+	claims, err := a.loadClaims(ctx, route, m)
+	if err != nil {
+		return err
+	}
+	currentSelf := a.selfReactions(m)
+	if version > claims.BeforeVersion {
+		changed := false
+		for emoji := range claims.Names {
+			if !currentSelf[emoji] {
+				delete(claims.Names, emoji)
+				changed = true
+			}
+		}
+		if changed {
+			if err = a.saveClaims(ctx, m, claims); err != nil {
+				return err
+			}
+		}
 	}
 	snapshot := map[string][]string{}
 	for key, r := range m.Reactions {
-		emoji, ok := platform.EmojiByMattermost[strings.Trim(key, ":")]
+		emoji, ok := platform.ReactionEmoji(model.RocketChat, strings.Trim(key, ":"))
 		if !ok {
 			continue
 		}
 		for _, u := range r.Usernames {
-			if u != a.username {
+			if u != a.username || !claims.Names[emoji] {
 				snapshot[emoji] = append(snapshot[emoji], u)
 			}
 		}
@@ -136,10 +169,11 @@ func (a *Adapter) acceptMessage(ctx context.Context, m Message, accept AcceptFun
 		}
 	}
 	state, _ := json.Marshal(struct {
+		Accepted  bool
 		Version   int64
 		Content   string
 		Reactions string
-	}{version, content, reactions})
+	}{previous.Accepted, version, content, reactions})
 	return a.store.SetState(ctx, stateKey, string(state))
 }
 func (a *Adapter) acceptDelete(ctx context.Context, route, id string, accept AcceptFunc) error {

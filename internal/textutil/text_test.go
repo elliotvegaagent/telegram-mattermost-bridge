@@ -52,3 +52,42 @@ func TestSafeFilename(t *testing.T) {
 		t.Fatalf("unexpected name %q", got)
 	}
 }
+
+func TestRocketChatMarkdownDialect(t *testing.T) {
+	cases := []struct{ source, want string }{
+		{"**bold?**", "_Alice:_ *bold?*"},
+		{"*italic* and ~~old~~", "_Alice:_ _italic_ and ~old~"},
+		{"`codeblock?`", "_Alice:_ `codeblock?`"},
+		{"> quote\n> **bold**", "_Alice:_\n\n> quote\n> *bold*"},
+		{"```go\nx := \"**literal**\"\n```", "_Alice:_\n\n```go\nx := \"**literal**\"\n```"},
+		{"- **one**\n- two", "_Alice:_\n\n- *one*\n- two"},
+	}
+	for _, c := range cases {
+		t.Run(c.source, func(t *testing.T) {
+			e := model.Event{Platform: model.Mattermost, Kind: model.Message, AuthorName: "Alice", Text: c.source}
+			if got := Render(e, model.RocketChat, "", true); got != c.want {
+				t.Fatalf("got %q; want %q", got, c.want)
+			}
+		})
+	}
+}
+
+func TestRocketChatMarkdownKeepsCodeLiteralAndMentionsInert(t *testing.T) {
+	e := model.Event{Platform: model.Mattermost, Kind: model.Message, AuthorName: "A_* @all", Text: "**bold @here** and `**literal**`\n\n[link](https://example.com/a)\n\n> @channel quote"}
+	got := Render(e, model.RocketChat, "", true)
+	for _, name := range []string{"@all", "@here", "@channel"} {
+		if strings.Contains(got, name) {
+			t.Fatalf("active mention %s", name)
+		}
+	}
+	for _, want := range []string{"*bold @\u200bhere*", "`**literal**`", "[link](https://example.com/a)", "> @\u200bchannel quote"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing %q in %q", want, got)
+		}
+	}
+	e.Text = "\\*literal\\* and [unsafe](javascript:alert(1))"
+	got = Render(e, model.RocketChat, "", true)
+	if strings.Contains(got, "javascript:") || !strings.Contains(got, "\\*literal\\*") {
+		t.Fatal(got)
+	}
+}
