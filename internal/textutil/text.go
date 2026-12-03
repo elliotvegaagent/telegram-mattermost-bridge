@@ -55,10 +55,13 @@ func Render(event model.Event, target model.Platform, unknownQuote string, inclu
 	var result string
 	if includeAuthor && event.Platform == model.Mattermost && target == model.Telegram {
 		result = strings.TrimRight(event.AuthorName+": "+body, ": ")
-	} else if includeAuthor && event.Platform == model.Telegram && target == model.Mattermost {
+	} else if includeAuthor && ((event.Platform == model.Telegram || event.Platform == model.RocketChat) && target == model.Mattermost || target == model.RocketChat) {
 		author := escapeMattermost(event.AuthorName)
 		if body == "" {
 			return "*" + author + "*"
+		}
+		if target == model.RocketChat {
+			return "_" + author + ":_ " + escapeMattermost(body)
 		}
 		return "*" + author + ":* " + escapeMattermost(body)
 	} else if includeAuthor {

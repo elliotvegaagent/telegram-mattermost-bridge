@@ -1,0 +1,25 @@
+services:
+  bridge:
+    build:
+      context: .
+    image: mattermost-rocketchat-bridge:local
+    env_file: [.env.rocketchat]
+    command: ["run"]
+    restart: unless-stopped
+    init: true
+    cpus: 1.0
+    mem_limit: 512m
+    stop_grace_period: 45s
+    read_only: true
+    tmpfs: ["/tmp:size=64m,mode=1777"]
+    volumes: ["rocketchat_data:/data"]
+    ports: ["127.0.0.1:8081:8080"]
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+volumes:
+  rocketchat_data:

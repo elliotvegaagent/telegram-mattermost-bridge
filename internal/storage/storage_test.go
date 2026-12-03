@@ -3,11 +3,61 @@ package storage
 import (
 	"context"
 	"database/sql"
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
 	"path/filepath"
 	"testing"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 )
+
+func TestPeerMigrationPreservesLegacyAnchorsAndOffset(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	s.SetState(ctx, "telegram_offset", "12345")
+	if err := s.Initialize(ctx, 100, 0, []string{"rc"}, false); err != nil {
+		t.Fatal(err)
+	}
+	value, _ := s.GetState(ctx, "telegram_offset", "")
+	if value != "12345" {
+		t.Fatal("Rocket.Chat initialization reset Telegram")
+	}
+	s.AddLink(ctx, model.MessageLink{MMPostID: "mm", TGChatID: -100, TGMessageID: "tg", MMRootID: "mmroot", TGAnchorMessageID: "tgroot"})
+	route := config.Route{ID: "tg", TGChatID: -100, MMChannelID: "channel"}
+	for i := 0; i < 2; i++ {
+		if err := s.ImportLegacyLinks(ctx, route); err != nil {
+			t.Fatal(err)
+		}
+	}
+	links, err := s.PeerLinks(ctx, "tg", model.Telegram, "tg", false)
+	if err != nil || len(links) != 1 || links[0].MMRootID != "mmroot" || links[0].PeerRootID != "tgroot" {
+		t.Fatalf("%+v %v", links, err)
+	}
+	unrelated, _ := s.PeerLinks(ctx, "rc", model.RocketChat, "tg", false)
+	if len(unrelated) != 0 {
+		t.Fatal("cross-route lookup")
+	}
+}
+
+func TestReactionSnapshotKeepsOtherActors(t *testing.T) {
+	s := newStore(t)
+	ctx := context.Background()
+	e := model.Event{EventID: "first", Platform: model.RocketChat, Target: model.Mattermost, Kind: model.Reactions, RouteID: "rc", MessageID: "m", ReactionSnapshot: map[string][]string{"👍": {"a", "b"}}}
+	s.Enqueue(ctx, e)
+	e.EventID = "second"
+	e.ReactionSnapshot = map[string][]string{"👍": {"b"}}
+	s.Enqueue(ctx, e)
+	active, err := s.ActiveReactions(ctx, model.RocketChat, "rc", "m")
+	if err != nil || len(active) != 1 {
+		t.Fatal(active, err)
+	}
+	e.EventID = "third"
+	e.ReactionSnapshot = map[string][]string{}
+	s.Enqueue(ctx, e)
+	active, err = s.ActiveReactions(ctx, model.RocketChat, "rc", "m")
+	if err != nil || len(active) != 0 {
+		t.Fatal(active, err)
+	}
+}
 
 func TestUnsupportedEventKeepsOnlyDiagnostics(t *testing.T) {
 	s := newStore(t)

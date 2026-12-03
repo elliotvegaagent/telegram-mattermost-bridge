@@ -19,8 +19,15 @@ type State struct {
 	adapters map[string]adapterStatus
 }
 
-func New() *State {
-	return &State{adapters: map[string]adapterStatus{"telegram": {}, "mattermost": {}}}
+func New(names ...string) *State {
+	if len(names) == 0 {
+		names = []string{"telegram", "mattermost"}
+	}
+	s := &State{adapters: map[string]adapterStatus{}}
+	for _, name := range names {
+		s.adapters[name] = adapterStatus{}
+	}
+	return s
 }
 func (s *State) Callback(name string) func(bool) {
 	return func(healthy bool) {
@@ -34,10 +41,16 @@ func (s *State) Callback(name string) func(bool) {
 		s.mu.Unlock()
 	}
 }
-func (s *State) statuses() (bool, bool) {
+func (s *State) statuses() (map[string]bool, bool) {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return s.adapters["telegram"].Healthy, s.adapters["mattermost"].Healthy
+	result := map[string]bool{}
+	ready := true
+	for name, v := range s.adapters {
+		result[name] = v.Healthy
+		ready = ready && v.Healthy
+	}
+	return result, ready
 }
 
 func Handler(state *State, store *storage.Store) http.Handler {
@@ -46,15 +59,19 @@ func Handler(state *State, store *storage.Store) http.Handler {
 		writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, r *http.Request) {
-		tg, mm := state.statuses()
+		adapters, healthy := state.statuses()
 		age, ageErr := store.OldestPendingAge(r.Context())
 		counts, countErr := store.Counts(r.Context())
-		ready := tg && mm && ageErr == nil && countErr == nil && (age == nil || *age <= 600)
+		ready := healthy && ageErr == nil && countErr == nil && (age == nil || *age <= 600)
 		status, code := "ready", http.StatusOK
 		if !ready {
 			status, code = "degraded", http.StatusServiceUnavailable
 		}
-		writeJSON(w, code, map[string]any{"status": status, "telegram": tg, "mattermost": mm, "oldest_pending_seconds": age, "outbox": counts})
+		result := map[string]any{"status": status, "adapters": adapters, "oldest_pending_seconds": age, "outbox": counts}
+		for name, v := range adapters {
+			result[name] = v
+		}
+		writeJSON(w, code, result)
 	})
 	return mux
 }

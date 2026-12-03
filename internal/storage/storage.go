@@ -90,7 +90,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 	return nil
 }
 
-func (s *Store) Initialize(ctx context.Context, mmCheckpointMS, tgOffset int64, routeIDs []string) error {
+func (s *Store) Initialize(ctx context.Context, mmCheckpointMS, tgOffset int64, routeIDs []string, telegramEnabled ...bool) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -100,6 +100,9 @@ func (s *Store) Initialize(ctx context.Context, mmCheckpointMS, tgOffset int64, 
 		return err
 	}
 	states := map[string]string{"mattermost_checkpoint_ms": strconv.FormatInt(mmCheckpointMS, 10), "telegram_offset": strconv.FormatInt(tgOffset, 10)}
+	if len(telegramEnabled) > 0 && !telegramEnabled[0] {
+		states = map[string]string{}
+	}
 	for _, routeID := range routeIDs {
 		states["mattermost_checkpoint_ms:"+routeID] = strconv.FormatInt(mmCheckpointMS, 10)
 	}
@@ -145,7 +148,7 @@ func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
 		return false, err
 	}
 	defer tx.Rollback()
-	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox_events(event_id,source,kind,source_message_id,payload_json,status,received_at_ms) VALUES(?,?,?,?,?,'accepted',?)", event.EventID, event.Platform, event.Kind, event.MessageID, payload, timestamp)
+	result, err := tx.ExecContext(ctx, "INSERT OR IGNORE INTO inbox_events(event_id,source,kind,source_message_id,payload_json,status,received_at_ms,route_id) VALUES(?,?,?,?,?,'accepted',?,?)", event.EventID, event.Platform, event.Kind, event.MessageID, payload, timestamp, event.RouteID)
 	if err != nil {
 		return false, err
 	}
@@ -154,6 +157,18 @@ func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
 		return false, err
 	}
 	inserted := rows == 1
+	if inserted && event.Kind == model.Reactions {
+		if _, err = tx.ExecContext(ctx, "DELETE FROM reaction_state WHERE source=? AND route_id=? AND source_message_id=?", event.Platform, event.RouteID, event.MessageID); err != nil {
+			return false, err
+		}
+		for emoji, actors := range event.ReactionSnapshot {
+			for _, actor := range actors {
+				if _, err = tx.ExecContext(ctx, "INSERT OR IGNORE INTO reaction_state(source,route_id,source_message_id,actor_id,emoji,created_at_ms) VALUES(?,?,?,?,?,?)", event.Platform, event.RouteID, event.MessageID, actor, emoji, timestamp); err != nil {
+					return false, err
+				}
+			}
+		}
+	}
 	if inserted && event.Kind == model.ReactionAdded && event.Reaction != "" {
 		created := event.CreatedAtMS
 		if created == 0 {
@@ -169,7 +184,11 @@ func (s *Store) Enqueue(ctx context.Context, event model.Event) (bool, error) {
 	if inserted && event.Kind == model.Unsupported {
 		_, err = tx.ExecContext(ctx, "UPDATE inbox_events SET status='unsupported',payload_json=NULL,content_type=?,diagnostic_reason=?,route_id=? WHERE event_id=?", event.ContentType, event.DiagnosticReason, event.RouteID, event.EventID)
 	} else if inserted && event.Kind != model.Ignored {
-		_, err = tx.ExecContext(ctx, "INSERT INTO outbox_jobs(event_id,target,state,next_attempt_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,'queued',?,?,?)", event.EventID, event.Platform.Opposite(), timestamp, timestamp, timestamp)
+		target := event.Target
+		if target == "" {
+			target = event.Platform.Opposite()
+		} // legacy callers and persisted jobs
+		_, err = tx.ExecContext(ctx, "INSERT INTO outbox_jobs(event_id,target,state,next_attempt_at_ms,created_at_ms,updated_at_ms) VALUES(?,?,'queued',?,?,?)", event.EventID, target, timestamp, timestamp, timestamp)
 	} else if inserted {
 		_, err = tx.ExecContext(ctx, "UPDATE inbox_events SET status='completed',payload_json=NULL,completed_at_ms=? WHERE event_id=?", timestamp, event.EventID)
 	}
@@ -209,7 +228,12 @@ func (s *Store) FetchDueJob(ctx context.Context) (*model.OutboxJob, error) {
 	var job model.OutboxJob
 	var target string
 	var progress []byte
-	err = tx.QueryRowContext(ctx, "SELECT id,event_id,target,attempts,progress_json FROM outbox_jobs WHERE state IN ('queued','retry') AND next_attempt_at_ms<=? ORDER BY id LIMIT 1", nowMS()).Scan(&job.ID, &job.EventID, &target, &job.Attempts, &progress)
+	err = tx.QueryRowContext(ctx, `SELECT j.id,j.event_id,j.target,j.attempts,j.progress_json FROM outbox_jobs j JOIN inbox_events i ON i.event_id=j.event_id
+ WHERE j.state IN ('queued','retry') AND j.next_attempt_at_ms<=?
+ AND (NOT (i.source='rocketchat' OR j.target='rocketchat') OR NOT EXISTS (
+ SELECT 1 FROM outbox_jobs prior JOIN inbox_events pi ON pi.event_id=prior.event_id
+ WHERE prior.id<j.id AND pi.route_id=i.route_id AND prior.state IN ('queued','retry','delivering')))
+ ORDER BY j.id LIMIT 1`, nowMS()).Scan(&job.ID, &job.EventID, &target, &job.Attempts, &progress)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
 	}

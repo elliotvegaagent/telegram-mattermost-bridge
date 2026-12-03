@@ -16,59 +16,102 @@ import (
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/mattermost"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/platform"
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/rocketchat"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/storage"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/telegram"
 )
 
 type Parts struct {
+	RocketChat *rocketchat.Adapter
 	Telegram   *telegram.Adapter
 	Mattermost *mattermost.Adapter
 	Health     *health.State
 }
 
-func NewParts(settings config.Settings, logger *slog.Logger) Parts {
-	state := health.New()
-	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 100, MaxIdleConnsPerHost: 20, IdleConnTimeout: 90 * time.Second}}
-	return Parts{Telegram: telegram.New(client, settings.TGBotToken, settings.TGAPIBase, settings.Routes, state.Callback("telegram"), logger.With("adapter", "telegram")), Mattermost: mattermost.New(client, settings.MMURL, settings.MMBotToken, settings.Routes, state.Callback("mattermost"), logger.With("adapter", "mattermost")), Health: state}
+func NewParts(settings config.Settings, store *storage.Store, logger *slog.Logger) Parts {
+	names := []string{"mattermost"}
+	for _, p := range []model.Platform{model.Telegram, model.RocketChat} {
+		if len(settings.For(p)) > 0 {
+			names = append(names, string(p))
+		}
+	}
+	state := health.New(names...)
+	client := &http.Client{Transport: &http.Transport{Proxy: http.ProxyFromEnvironment, MaxIdleConns: 100, MaxIdleConnsPerHost: 20, IdleConnTimeout: 90 * time.Second}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	parts := Parts{Health: state, Mattermost: mattermost.New(client, settings.MMURL, settings.MMBotToken, settings.Routes, state.Callback("mattermost"), logger.With("adapter", "mattermost"))}
+	if routes := settings.For(model.Telegram); len(routes) > 0 {
+		parts.Telegram = telegram.New(client, settings.TGBotToken, settings.TGAPIBase, routes, state.Callback("telegram"), logger.With("adapter", "telegram"))
+	}
+	if routes := settings.For(model.RocketChat); len(routes) > 0 {
+		parts.RocketChat = rocketchat.New(client, settings.RCURL, settings.RCUserID, settings.RCAuthToken, routes, store, state.Callback("rocketchat"), logger.With("adapter", "rocketchat"))
+	}
+	return parts
 }
-
+func (p Parts) Adapters() map[model.Platform]platform.Adapter {
+	result := map[model.Platform]platform.Adapter{model.Mattermost: p.Mattermost}
+	if p.Telegram != nil {
+		result[model.Telegram] = p.Telegram
+	}
+	if p.RocketChat != nil {
+		result[model.RocketChat] = p.RocketChat
+	}
+	return result
+}
 func Doctor(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger) (map[string]any, error) {
-	parts := NewParts(settings, logger)
-	tgMe, err := parts.Telegram.GetMe(ctx)
+	parts := NewParts(settings, store, logger)
+	mm, err := parts.Mattermost.GetMe(ctx)
 	if err != nil {
 		return nil, err
 	}
-	mmMe, err := parts.Mattermost.GetMe(ctx)
-	if err != nil {
-		return nil, err
+	var tgID int64
+	result := map[string]any{"status": "ok", "mattermost_bot": mm.Username, "implementation": "go"}
+	if parts.Telegram != nil {
+		me, err := parts.Telegram.GetMe(ctx)
+		if err != nil {
+			return nil, err
+		}
+		tgID = me.ID
+		result["telegram_bot"] = me.Username
+	}
+	if parts.RocketChat != nil {
+		me, err := parts.RocketChat.GetMe(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result["rocketchat_bot"] = me.Username
 	}
 	pairs := []map[string]any{}
-	for _, route := range settings.Routes {
-		chat, err := parts.Telegram.GetChat(ctx, route.ID)
+	for _, r := range settings.Routes {
+		ch, err := parts.Mattermost.GetChannel(ctx, r.ID)
 		if err != nil {
 			return nil, err
 		}
-		member, err := parts.Telegram.GetChatMember(ctx, route.ID, tgMe.ID)
-		if err != nil {
+		if _, err = parts.Mattermost.GetChannelMember(ctx, r.ID, mm.ID); err != nil {
 			return nil, err
 		}
-		channel, err := parts.Mattermost.GetChannel(ctx, route.ID)
-		if err != nil {
-			return nil, err
+		if r.Peer() == model.Telegram {
+			if _, err = parts.Telegram.GetChat(ctx, r.ID); err != nil {
+				return nil, err
+			}
+			if _, err = parts.Telegram.GetChatMember(ctx, r.ID, tgID); err != nil {
+				return nil, err
+			}
+		} else {
+			if err = parts.RocketChat.CheckRoom(ctx, r.ID); err != nil {
+				return nil, err
+			}
 		}
-		if _, err := parts.Mattermost.GetChannelMember(ctx, route.ID, mmMe.ID); err != nil {
-			return nil, err
-		}
-		pairs = append(pairs, map[string]any{"id": route.ID, "mm_to_tg_author_mode": route.MMToTGAuthorMode, "telegram": map[string]any{"chat_id": chat.ID, "chat_title": firstNonEmpty(chat.Title, chat.Username), "membership": member["status"]}, "mattermost": map[string]any{"channel_id": channel.ID, "channel": firstNonEmpty(channel.DisplayName, channel.Name)}})
+		pairs = append(pairs, map[string]any{"id": r.ID, "peer": r.Peer(), "mattermost_channel": ch.DisplayName})
 	}
-	if err := store.SetState(ctx, "doctor_last_run_ms", strconv.FormatInt(time.Now().UnixMilli(), 10)); err != nil {
+	if err = store.SetState(ctx, "doctor_last_run_ms", strconv.FormatInt(time.Now().UnixMilli(), 10)); err != nil {
 		return nil, err
 	}
 	initialized, err := store.IsInitialized(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return map[string]any{"status": "ok", "telegram_bot": firstNonEmpty(tgMe.Username, strconv.FormatInt(tgMe.ID, 10)), "mattermost_bot": firstNonEmpty(mmMe.Username, mmMe.ID), "pairs": pairs, "database": settings.DBPath, "initialized": initialized, "implementation": "go"}, nil
+	result["initialized"] = initialized
+	result["pairs"] = pairs
+	return result, nil
 }
 
 func Initialize(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger, force bool) (map[string]any, error) {
@@ -83,23 +126,35 @@ func Initialize(ctx context.Context, settings config.Settings, store *storage.St
 	if err != nil {
 		return nil, err
 	}
-	parts := NewParts(settings, logger)
-	if err := parts.Telegram.DropPendingUpdates(ctx); err != nil {
-		return nil, err
+	parts := NewParts(settings, store, logger)
+	if parts.Telegram != nil {
+		if err := parts.Telegram.DropPendingUpdates(ctx); err != nil {
+			return nil, err
+		}
 	}
 	routeIDs := make([]string, len(settings.Routes))
 	for i, route := range settings.Routes {
 		routeIDs[i] = route.ID
 	}
-	if err := store.Initialize(ctx, time.Now().UnixMilli(), 0, routeIDs); err != nil {
+	now := time.Now().UnixMilli()
+	if err := store.Initialize(ctx, now, 0, routeIDs, parts.Telegram != nil); err != nil {
 		return nil, err
 	}
+	for _, r := range settings.For(model.RocketChat) {
+		for _, prefix := range []string{"rocketchat_start_ms:", "rocketchat_checkpoint_ms:"} {
+			if err = store.SetState(ctx, prefix+r.ID, strconv.FormatInt(now, 10)); err != nil {
+				return nil, err
+			}
+		}
+	}
 	result["initialized"] = true
-	result["history_policy"] = "pending Telegram updates dropped; Mattermost starts now"
+	result["history_policy"] = "configured routes start now; pending Telegram updates dropped only when Telegram is enabled"
 	return result, nil
 }
 
-func Smoke(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger) (map[string]any, error) {
+// Smoke runs in an isolated maintenance invocation, never alongside another
+// worker using the same database. All created test copies are cleaned up.
+func Smoke(ctx context.Context, settings config.Settings, store *storage.Store, logger *slog.Logger) (result map[string]any, retErr error) {
 	initialized, err := store.IsInitialized(ctx)
 	if err != nil {
 		return nil, err
@@ -107,30 +162,67 @@ func Smoke(ctx context.Context, settings config.Settings, store *storage.Store, 
 	if !initialized {
 		return nil, fmt.Errorf("bridge is not initialized")
 	}
-	parts := NewParts(settings, logger)
-	gw, err := gateway.New(store, map[model.Platform]platform.Adapter{model.Telegram: parts.Telegram, model.Mattermost: parts.Mattermost}, settings.Routes, settings.MaxAttachmentBytes, logger.With("module", "gateway"))
+	parts := NewParts(settings, store, logger)
+	if _, err = parts.Mattermost.GetMe(ctx); err != nil {
+		return nil, err
+	}
+	if parts.RocketChat != nil {
+		if _, err = parts.RocketChat.GetMe(ctx); err != nil {
+			return nil, err
+		}
+	}
+	adapters := parts.Adapters()
+	gw, err := gateway.New(store, adapters, settings.Routes, settings.MaxAttachmentBytes, logger)
 	if err != nil {
 		return nil, err
 	}
-	timestamp := time.Now().UnixMilli()
-	eventIDs := []string{}
-	for _, route := range settings.Routes {
-		events := []model.Event{
-			{EventID: fmt.Sprintf("smoke:mm:%s:%d", route.ID, timestamp), Platform: model.Mattermost, Kind: model.Message, MessageID: fmt.Sprintf("smoke-mm-%d", timestamp), MessageIDs: []string{fmt.Sprintf("smoke-mm-%d", timestamp)}, AuthorID: "smoke", AuthorName: "Проверка Go bridge", RouteID: route.ID, Text: "✅ Go bridge: Mattermost → Telegram", CreatedAtMS: timestamp},
-			{EventID: fmt.Sprintf("smoke:tg:%s:%d", route.ID, timestamp), Platform: model.Telegram, Kind: model.Message, MessageID: fmt.Sprintf("smoke-tg-%d", timestamp), MessageIDs: []string{fmt.Sprintf("smoke-tg-%d", timestamp)}, AuthorID: "smoke", AuthorName: "Проверка Go bridge", RouteID: route.ID, Text: "✅ Go bridge: Telegram → Mattermost", CreatedAtMS: timestamp},
+	events := []model.Event{}
+	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan error, 1)
+	go func() { done <- gw.Run(runCtx) }()
+	defer func() {
+		cancel()
+		<-done
+		cleanupCtx, stop := context.WithTimeout(context.Background(), 60*time.Second)
+		defer stop()
+		for _, e := range events {
+			if err := store.CancelEvent(cleanupCtx, e.EventID); err != nil {
+				retErr = fmt.Errorf("smoke cancellation failed: %w", err)
+			}
+			links, err := store.PeerLinks(cleanupCtx, e.RouteID, e.Platform, e.MessageID, false)
+			if err != nil {
+				retErr = err
+				continue
+			}
+			ids := []string{}
+			for _, l := range links {
+				if e.Platform == model.Mattermost {
+					ids = append(ids, l.PeerMessageID)
+				} else {
+					ids = append(ids, l.MMPostID)
+				}
+			}
+			if err := adapters[e.Target].Delete(cleanupCtx, e, ids); err != nil {
+				retErr = fmt.Errorf("smoke cleanup failed: %w", err)
+			}
 		}
-		for _, event := range events {
-			if _, err := gw.Accept(ctx, event); err != nil {
+	}()
+	now := time.Now().UnixMilli()
+	for _, r := range settings.Routes {
+		for _, source := range []model.Platform{model.Mattermost, r.Peer()} {
+			target := model.Mattermost
+			if source == model.Mattermost {
+				target = r.Peer()
+			}
+			id := fmt.Sprintf("smoke-%s-%s-%d", r.ID, source, now)
+			e := model.Event{EventID: id, Platform: source, Target: target, Kind: model.Message, MessageID: id, RouteID: r.ID, AuthorID: "smoke", AuthorName: "Проверка моста", Text: "Проверка пересылки: " + string(source) + " → " + string(target), CreatedAtMS: now}
+			events = append(events, e)
+			if _, err = gw.Accept(ctx, e); err != nil {
 				return nil, err
 			}
-			eventIDs = append(eventIDs, event.EventID)
 		}
 	}
-	runCtx, cancel := context.WithCancel(ctx)
-	defer cancel()
-	runDone := make(chan error, 1)
-	go func() { runDone <- gw.Run(runCtx) }()
-	deadline := time.NewTimer(30 * time.Second)
+	deadline := time.NewTimer(60 * time.Second)
 	defer deadline.Stop()
 	ticker := time.NewTicker(100 * time.Millisecond)
 	defer ticker.Stop()
@@ -138,22 +230,23 @@ func Smoke(ctx context.Context, settings config.Settings, store *storage.Store, 
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
-		case err := <-runDone:
-			if err != nil {
-				return nil, err
-			}
-			return nil, fmt.Errorf("smoke worker stopped before delivery")
 		case <-deadline.C:
 			return nil, fmt.Errorf("smoke delivery timed out")
 		case <-ticker.C:
-			counts, err := store.Counts(ctx)
+		}
+		complete := true
+		for _, e := range events {
+			status, err := store.EventStatus(ctx, e.EventID)
 			if err != nil {
 				return nil, err
 			}
-			if counts["queued"] == 0 && counts["retry"] == 0 && counts["delivering"] == 0 {
-				cancel()
-				return map[string]any{"status": "ok", "implementation": "go", "delivered_events": eventIDs}, nil
+			if status == "dead" {
+				return nil, fmt.Errorf("smoke delivery failed")
 			}
+			complete = complete && status == "completed"
+		}
+		if complete {
+			return map[string]any{"status": "ok", "delivered": len(events), "cleanup": "automatic"}, nil
 		}
 	}
 }
@@ -166,16 +259,25 @@ func Run(ctx context.Context, settings config.Settings, store *storage.Store, lo
 	if !initialized {
 		return fmt.Errorf("bridge is not initialized; run `bridge init` first")
 	}
-	parts := NewParts(settings, logger)
-	tgMe, err := parts.Telegram.GetMe(ctx)
-	if err != nil {
-		return err
+	parts := NewParts(settings, store, logger)
+	var tgID int64
+	if parts.Telegram != nil {
+		tgMe, err := parts.Telegram.GetMe(ctx)
+		if err != nil {
+			return err
+		}
+		tgID = tgMe.ID
+	}
+	if parts.RocketChat != nil {
+		if _, err := parts.RocketChat.GetMe(ctx); err != nil {
+			return err
+		}
 	}
 	mmMe, err := parts.Mattermost.GetMe(ctx)
 	if err != nil {
 		return err
 	}
-	adapters := map[model.Platform]platform.Adapter{model.Telegram: parts.Telegram, model.Mattermost: parts.Mattermost}
+	adapters := parts.Adapters()
 	gw, err := gateway.New(store, adapters, settings.Routes, settings.MaxAttachmentBytes, logger.With("module", "gateway"))
 	if err != nil {
 		return err
@@ -221,9 +323,14 @@ func Run(ctx context.Context, settings config.Settings, store *storage.Store, lo
 	logger.Info("bridge_started", "implementation", "go", "routes", len(settings.Routes))
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
-	errors := make(chan error, 4)
+	errors := make(chan error, 5)
 	go func() { errors <- gw.Run(runCtx) }()
-	go func() { errors <- parts.Telegram.RunPolling(runCtx, offset, tgMe.ID, gw.Accept) }()
+	if parts.Telegram != nil {
+		go func() { errors <- parts.Telegram.RunPolling(runCtx, offset, tgID, gw.Accept) }()
+	}
+	if parts.RocketChat != nil {
+		go func() { errors <- parts.RocketChat.Run(runCtx, gw.Accept) }()
+	}
 	go func() { errors <- parts.Mattermost.RunWebSocket(runCtx, checkpoints, mmMe.ID, gw.Accept) }()
 	go func() { errors <- health.RunServer(runCtx, settings.HTTPBind, health.Handler(parts.Health, store)) }()
 	select {

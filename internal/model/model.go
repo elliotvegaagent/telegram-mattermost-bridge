@@ -11,6 +11,7 @@ type Platform string
 const (
 	Telegram   Platform = "telegram"
 	Mattermost Platform = "mattermost"
+	RocketChat Platform = "rocketchat"
 )
 
 func (p Platform) Opposite() Platform {
@@ -28,6 +29,7 @@ const (
 	Delete          EventKind = "delete"
 	ReactionAdded   EventKind = "reaction_added"
 	ReactionRemoved EventKind = "reaction_removed"
+	Reactions       EventKind = "reactions"
 	Ignored         EventKind = "ignored"
 	Unsupported     EventKind = "unsupported"
 )
@@ -48,26 +50,28 @@ type MaterializedAttachment struct {
 }
 
 type Event struct {
-	EventID          string       `json:"event_id"`
-	Platform         Platform     `json:"platform"`
-	Kind             EventKind    `json:"kind"`
-	MessageID        string       `json:"message_id"`
-	MessageIDs       []string     `json:"message_ids"`
-	AuthorID         string       `json:"author_id"`
-	AuthorName       string       `json:"author_name"`
-	RouteID          string       `json:"route_id"`
-	AuthorUsername   string       `json:"author_username,omitempty"`
-	Text             string       `json:"text"`
-	ContentType      string       `json:"content_type,omitempty"`
-	DiagnosticReason string       `json:"diagnostic_reason,omitempty"`
-	ReplyToID        string       `json:"reply_to_id,omitempty"`
-	ReplyQuote       string       `json:"reply_quote,omitempty"`
-	RootID           string       `json:"root_id,omitempty"`
-	CreatedAtMS      int64        `json:"created_at_ms"`
-	Attachments      []Attachment `json:"attachments"`
-	Reaction         string       `json:"reaction,omitempty"`
-	CheckpointKey    string       `json:"checkpoint_key,omitempty"`
-	CheckpointValue  *string      `json:"checkpoint_value,omitempty"`
+	Target           Platform            `json:"target,omitempty"`
+	EventID          string              `json:"event_id"`
+	Platform         Platform            `json:"platform"`
+	Kind             EventKind           `json:"kind"`
+	MessageID        string              `json:"message_id"`
+	MessageIDs       []string            `json:"message_ids"`
+	AuthorID         string              `json:"author_id"`
+	AuthorName       string              `json:"author_name"`
+	RouteID          string              `json:"route_id"`
+	AuthorUsername   string              `json:"author_username,omitempty"`
+	Text             string              `json:"text"`
+	ContentType      string              `json:"content_type,omitempty"`
+	DiagnosticReason string              `json:"diagnostic_reason,omitempty"`
+	ReplyToID        string              `json:"reply_to_id,omitempty"`
+	ReplyQuote       string              `json:"reply_quote,omitempty"`
+	RootID           string              `json:"root_id,omitempty"`
+	CreatedAtMS      int64               `json:"created_at_ms"`
+	Attachments      []Attachment        `json:"attachments"`
+	Reaction         string              `json:"reaction,omitempty"`
+	CheckpointKey    string              `json:"checkpoint_key,omitempty"`
+	CheckpointValue  *string             `json:"checkpoint_value,omitempty"`
+	ReactionSnapshot map[string][]string `json:"reaction_snapshot,omitempty"`
 }
 
 func (e Event) JSON() ([]byte, error) {
@@ -99,6 +103,15 @@ type DeliveryContext struct {
 	UnknownReplyQuote string
 	EditTargetID      string
 	DeleteTargetIDs   []string
+	EditTargetIDs     []string
+}
+
+// PeerLink scopes opaque platform IDs to a route and records which side owns
+// the original. Destructive operations are allowed only on bridge copies.
+type PeerLink struct {
+	RouteID, PeerRoom, MMPostID, PeerMessageID, MMRootID, PeerRootID string
+	PeerPlatform, Origin                                             Platform
+	PartIndex                                                        int
 }
 
 type SentMessage struct {

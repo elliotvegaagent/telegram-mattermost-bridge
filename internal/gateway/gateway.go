@@ -28,11 +28,14 @@ func New(store *storage.Store, adapters map[model.Platform]platform.Adapter, rou
 	if len(routes) == 0 {
 		return nil, fmt.Errorf("at least one bridge route is required")
 	}
-	if adapters[model.Telegram] == nil || adapters[model.Mattermost] == nil {
+	if adapters[model.Mattermost] == nil {
 		return nil, fmt.Errorf("both platform adapters are required")
 	}
 	byID := make(map[string]config.Route, len(routes))
 	for _, route := range routes {
+		if adapters[route.Peer()] == nil {
+			return nil, fmt.Errorf("missing adapter for %s", route.Peer())
+		}
 		byID[route.ID] = route
 	}
 	if logger == nil {
@@ -42,6 +45,22 @@ func New(store *storage.Store, adapters map[model.Platform]platform.Adapter, rou
 }
 
 func (g *Gateway) Accept(ctx context.Context, event model.Event) (bool, error) {
+	if event.RouteID == "" {
+		event.RouteID = "default"
+	}
+	if event.Kind != model.Ignored {
+		route, err := g.route(event)
+		if err != nil {
+			return false, err
+		}
+		if event.Platform != model.Mattermost && event.Platform != route.Peer() {
+			return false, model.Permanent("source outside route")
+		}
+		event.Target = model.Mattermost
+		if event.Platform == model.Mattermost {
+			event.Target = route.Peer()
+		}
+	}
 	inserted, err := g.store.Enqueue(ctx, event)
 	if err != nil {
 		return false, err
@@ -89,14 +108,14 @@ func (g *Gateway) deliver(ctx context.Context, job model.OutboxJob) {
 	}
 	source, target := g.adapters[event.Platform], g.adapters[job.Target]
 
-	if event.Kind == model.ReactionAdded || event.Kind == model.ReactionRemoved {
+	if event.Kind == model.ReactionAdded || event.Kind == model.ReactionRemoved || event.Kind == model.Reactions {
 		targetID, err := g.reactionTargetID(ctx, event)
 		if err != nil {
 			g.handleDeliveryError(ctx, job, event, err)
 			return
 		}
 		if targetID != "" {
-			reactions, err := g.store.ActiveReactions(ctx, event.Platform, event.RouteID, event.MessageID)
+			reactions, err := g.store.LinkedReactions(ctx, event.Platform, event.RouteID, event.MessageID)
 			if err == nil && job.Target == model.Telegram && len(reactions) > 1 {
 				reactions = reactions[len(reactions)-1:]
 			}
@@ -117,7 +136,15 @@ func (g *Gateway) deliver(ctx context.Context, job model.OutboxJob) {
 	}
 
 	if event.Kind == model.Edit && deliveryContext.EditTargetID != "" {
-		if err := target.Edit(ctx, event, deliveryContext.EditTargetID); err != nil {
+		var editErr error
+		route, _ := g.route(event)
+		if editor, ok := target.(platform.LinkedEditor); ok && route.Peer() == model.RocketChat {
+			state := map[string]string{"mm_root": deliveryContext.RootID, "tg_anchor": deliveryContext.AnchorID}
+			editErr = editor.EditLinked(ctx, event, deliveryContext.EditTargetIDs, func(sent model.SentMessage) error { return g.recordLink(ctx, event, sent, state) })
+		} else {
+			editErr = target.Edit(ctx, event, deliveryContext.EditTargetID)
+		}
+		if err := editErr; err != nil {
 			g.handleDeliveryError(ctx, job, event, err)
 			return
 		}
@@ -129,6 +156,12 @@ func (g *Gateway) deliver(ctx context.Context, job model.OutboxJob) {
 		return
 	}
 
+	if event.Kind == model.Edit && deliveryContext.EditTargetID == "" {
+		if err := g.store.CompleteJob(ctx, job.ID, event.EventID); err != nil {
+			g.retryUnexpected(ctx, job, err)
+		}
+		return
+	}
 	if event.Kind == model.Delete {
 		if len(deliveryContext.DeleteTargetIDs) > 0 {
 			if err := target.Delete(ctx, event, deliveryContext.DeleteTargetIDs); err != nil {
@@ -251,129 +284,132 @@ func (g *Gateway) resolveContext(ctx context.Context, event model.Event) (model.
 	if err != nil {
 		return model.DeliveryContext{}, err
 	}
-	if event.Platform == model.Telegram {
-		firstMessageID := event.MessageID
-		if len(event.MessageIDs) > 0 {
-			firstMessageID = event.MessageIDs[0]
-		}
-		existing, err := g.store.FindByTG(ctx, route.TGChatID, firstMessageID)
-		if err != nil {
-			return model.DeliveryContext{}, err
-		}
-		linked := existing
-		if linked == nil && event.ReplyToID != "" {
-			linked, err = g.store.FindByTG(ctx, route.TGChatID, event.ReplyToID)
-			if err != nil {
-				return model.DeliveryContext{}, err
-			}
-		}
-		result := model.DeliveryContext{}
-		if linked != nil {
-			result.ReplyToID, result.RootID, result.AnchorID = linked.MMPostID, linked.MMRootID, linked.TGAnchorMessageID
-		}
-		if event.ReplyToID != "" && linked == nil {
-			result.UnknownReplyQuote = event.ReplyQuote
-		}
-		if existing != nil {
-			result.EditTargetID = existing.MMPostID
-		}
-		return result, nil
+	if err = g.store.ImportLegacyLinks(ctx, route); err != nil {
+		return model.DeliveryContext{}, err
 	}
-	existing, err := g.store.FindByMM(ctx, event.MessageID)
+	existing, err := g.store.PeerLinks(ctx, route.ID, event.Platform, event.MessageID, false)
 	if err != nil {
 		return model.DeliveryContext{}, err
 	}
 	linked := existing
-	if linked == nil && event.RootID != "" {
-		linked, err = g.store.FindByMMRoot(ctx, event.RootID)
+	parent := event.ReplyToID
+	if parent == "" {
+		parent = event.RootID
+	}
+	if len(linked) == 0 && parent != "" {
+		linked, err = g.store.PeerLinks(ctx, route.ID, event.Platform, parent, false)
 		if err != nil {
 			return model.DeliveryContext{}, err
 		}
-	}
-	result := model.DeliveryContext{RootID: event.RootID}
-	if linked != nil {
-		result.ReplyToID, result.RootID, result.AnchorID = linked.TGAnchorMessageID, linked.MMRootID, linked.TGAnchorMessageID
-	}
-	if existing != nil {
-		result.EditTargetID = existing.TGMessageID
-	}
-	if event.Kind == model.Delete {
-		links, err := g.store.FindTelegramDeleteTargetsByMM(ctx, event.MessageID)
-		if err != nil {
-			return model.DeliveryContext{}, err
-		}
-		seen := map[string]bool{}
-		for _, link := range links {
-			if link.TGMessageID != "" && !seen[link.TGMessageID] {
-				result.DeleteTargetIDs = append(result.DeleteTargetIDs, link.TGMessageID)
-				seen[link.TGMessageID] = true
+		if len(linked) == 0 {
+			linked, err = g.store.PeerLinks(ctx, route.ID, event.Platform, parent, true)
+			if err != nil {
+				return model.DeliveryContext{}, err
 			}
 		}
+	}
+	result := model.DeliveryContext{}
+	if len(linked) > 0 {
+		l := linked[0]
+		result.RootID = l.MMRootID
+		result.AnchorID = l.PeerRootID
+		if event.Platform == model.Mattermost {
+			result.ReplyToID = l.PeerRootID
+		} else {
+			result.ReplyToID = l.MMPostID
+		}
+	} else if event.Platform == model.Mattermost {
+		result.RootID = event.RootID
+	}
+	if parent != "" && len(linked) == 0 {
+		result.UnknownReplyQuote = event.ReplyQuote
+	}
+	seen := map[string]bool{}
+	for _, l := range existing {
+		id := l.MMPostID
+		if event.Platform == model.Mattermost {
+			id = l.PeerMessageID
+		}
+		if l.Origin != event.Platform || seen[id] {
+			continue
+		}
+		seen[id] = true
+		result.EditTargetIDs = append(result.EditTargetIDs, id)
+		result.DeleteTargetIDs = append(result.DeleteTargetIDs, id)
+	}
+	if len(result.EditTargetIDs) > 0 {
+		result.EditTargetID = result.EditTargetIDs[0]
 	}
 	return result, nil
 }
-
 func (g *Gateway) reactionTargetID(ctx context.Context, event model.Event) (string, error) {
-	route, err := g.route(event)
-	if err != nil {
+	links, err := g.store.PeerLinks(ctx, event.RouteID, event.Platform, event.MessageID, false)
+	if err != nil || len(links) == 0 {
 		return "", err
 	}
-	if event.Platform == model.Telegram {
-		link, err := g.store.FindByTG(ctx, route.TGChatID, event.MessageID)
-		if err != nil || link == nil {
-			return "", err
-		}
-		return link.MMPostID, nil
+	if event.Platform == model.Mattermost {
+		return links[0].PeerMessageID, nil
 	}
-	link, err := g.store.FindByMM(ctx, event.MessageID)
-	if err != nil || link == nil {
-		return "", err
-	}
-	return link.TGMessageID, nil
+	return links[0].MMPostID, nil
 }
-
 func (g *Gateway) recordLink(ctx context.Context, event model.Event, sent model.SentMessage, state map[string]string) error {
-	route, err := g.route(event)
+	r, err := g.route(event)
 	if err != nil {
 		return err
 	}
-	if event.Platform == model.Telegram {
-		mmRoot := state["mm_root"]
-		if mmRoot == "" {
-			mmRoot = sent.RootID
+	l := model.PeerLink{RouteID: r.ID, PeerPlatform: r.Peer(), PeerRoom: r.PeerRoom(), Origin: event.Platform, PartIndex: sent.PartIndex}
+	if event.Platform == model.Mattermost {
+		l.MMPostID = event.MessageID
+		l.PeerMessageID = sent.MessageID
+		l.MMRootID = event.RootID
+		if l.MMRootID == "" {
+			l.MMRootID = event.MessageID
 		}
-		if mmRoot == "" {
-			mmRoot = sent.MessageID
+		l.PeerRootID = state["tg_anchor"]
+		if l.PeerRootID == "" {
+			l.PeerRootID = sent.RootID
 		}
-		tgAnchor := state["tg_anchor"]
-		if tgAnchor == "" && len(event.MessageIDs) > 0 {
-			tgAnchor = event.MessageIDs[0]
+		if l.PeerRootID == "" {
+			l.PeerRootID = sent.MessageID
 		}
-		if tgAnchor == "" {
-			tgAnchor = event.MessageID
+	} else {
+		l.MMPostID = sent.MessageID
+		l.PeerMessageID = event.MessageID
+		l.MMRootID = state["mm_root"]
+		if l.MMRootID == "" {
+			l.MMRootID = sent.RootID
 		}
-		state["mm_root"], state["tg_anchor"] = mmRoot, tgAnchor
-		messageIDs := event.MessageIDs
-		if len(messageIDs) == 0 {
-			messageIDs = []string{event.MessageID}
+		if l.MMRootID == "" {
+			l.MMRootID = sent.MessageID
 		}
-		for _, id := range messageIDs {
-			if err := g.store.AddLink(ctx, model.MessageLink{MMPostID: sent.MessageID, TGChatID: route.TGChatID, TGMessageID: id, MMRootID: mmRoot, TGAnchorMessageID: tgAnchor, PartIndex: sent.PartIndex}); err != nil {
+		l.PeerRootID = state["tg_anchor"]
+		if l.PeerRootID == "" {
+			l.PeerRootID = event.RootID
+		}
+		if l.PeerRootID == "" {
+			l.PeerRootID = event.ReplyToID
+		}
+		if l.PeerRootID == "" {
+			l.PeerRootID = event.MessageID
+		}
+	}
+	state["mm_root"], state["tg_anchor"] = l.MMRootID, l.PeerRootID
+	ids := event.MessageIDs
+	if len(ids) == 0 || event.Platform == model.Mattermost {
+		ids = []string{l.PeerMessageID}
+	}
+	for _, id := range ids {
+		l.PeerMessageID = id
+		if err := g.store.AddPeerLink(ctx, l); err != nil {
+			return err
+		}
+		if r.Peer() == model.Telegram {
+			if err := g.store.AddLink(ctx, model.MessageLink{MMPostID: l.MMPostID, TGChatID: r.TGChatID, TGMessageID: id, MMRootID: l.MMRootID, TGAnchorMessageID: l.PeerRootID, PartIndex: l.PartIndex}); err != nil {
 				return err
 			}
 		}
-		return nil
 	}
-	mmRoot := event.RootID
-	if mmRoot == "" {
-		mmRoot = event.MessageID
-	}
-	tgAnchor := state["tg_anchor"]
-	if tgAnchor == "" {
-		tgAnchor = sent.MessageID
-		state["tg_anchor"] = tgAnchor
-	}
-	return g.store.AddLink(ctx, model.MessageLink{MMPostID: event.MessageID, TGChatID: route.TGChatID, TGMessageID: sent.MessageID, MMRootID: mmRoot, TGAnchorMessageID: tgAnchor, PartIndex: sent.PartIndex})
+	return nil
 }
 
 func progressInt(value any) int {

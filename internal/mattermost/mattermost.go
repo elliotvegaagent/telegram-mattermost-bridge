@@ -620,16 +620,43 @@ func (a *Adapter) SendFailureNotice(ctx context.Context, event model.Event, reas
 	if rootID == "" {
 		rootID = event.MessageID
 	}
-	return a.jsonRequest(ctx, http.MethodPost, "/posts", nil, map[string]any{"channel_id": channelID, "root_id": rootID, "message": "⚠️ Сообщение не доставлено в Telegram: " + reason, "props": map[string]any{"from_telegram_mattermost_bridge": true}}, nil, 30*time.Second)
+	return a.jsonRequest(ctx, http.MethodPost, "/posts", nil, map[string]any{"channel_id": channelID, "root_id": rootID, "message": "⚠️ Сообщение не доставлено в " + targetName(event.Target) + ": " + reason, "props": map[string]any{"from_telegram_mattermost_bridge": true}}, nil, 30*time.Second)
 }
 func (a *Adapter) Edit(ctx context.Context, event model.Event, targetID string) error {
 	event.Kind = model.Message
 	message := textutil.Render(event, model.Mattermost, "", true)
 	return a.jsonRequest(ctx, http.MethodPut, "/posts/"+targetID+"/patch", nil, map[string]string{"message": message}, nil, 30*time.Second)
 }
-func (a *Adapter) Delete(ctx context.Context, _ model.Event, targetIDs []string) error {
-	for _, targetID := range targetIDs {
-		if err := a.jsonRequest(ctx, http.MethodDelete, "/posts/"+targetID, nil, nil, nil, 30*time.Second); err != nil {
+func (a *Adapter) Delete(ctx context.Context, event model.Event, targetIDs []string) error {
+	for _, id := range targetIDs {
+		if event.Platform == model.RocketChat {
+			var post Post
+			if err := a.jsonRequest(ctx, "GET", "/posts/"+id, nil, nil, &post, 30*time.Second); err != nil {
+				if err.Error() == "Mattermost HTTP 404" {
+					continue
+				}
+				return err
+			}
+			a.mu.Lock()
+			self := a.selfUserID
+			a.mu.Unlock()
+			if post.UserID != self || post.ChannelID != a.channelIDs[event.RouteID] {
+				return model.Permanent("Mattermost refusing to delete another author's message")
+			}
+			var thread struct {
+				Posts map[string]Post `json:"posts"`
+			}
+			if err := a.jsonRequest(ctx, "GET", "/posts/"+id+"/thread", nil, nil, &thread, 30*time.Second); err != nil {
+				return err
+			}
+			if post.RootID == "" && len(thread.Posts) > 1 {
+				if err := a.jsonRequest(ctx, "PUT", "/posts/"+id+"/patch", nil, map[string]string{"message": "[Сообщение удалено]"}, nil, 30*time.Second); err != nil {
+					return err
+				}
+				continue
+			}
+		}
+		if err := a.jsonRequest(ctx, "DELETE", "/posts/"+id, nil, nil, nil, 30*time.Second); err != nil {
 			return err
 		}
 	}
@@ -798,4 +825,11 @@ func minDuration(a, b time.Duration) time.Duration {
 		return a
 	}
 	return b
+}
+
+func targetName(p model.Platform) string {
+	if p == model.RocketChat {
+		return "Rocket.Chat"
+	}
+	return "Telegram"
 }

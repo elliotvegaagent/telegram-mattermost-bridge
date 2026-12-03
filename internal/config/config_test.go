@@ -2,6 +2,27 @@ package config
 
 import "testing"
 
+func TestRocketChatOnlyNeedsNoTelegramToken(t *testing.T) {
+	t.Setenv("MM_URL", "https://mm.example.com")
+	t.Setenv("MM_BOT_TOKEN", "test")
+	t.Setenv("RC_URL", "https://rc.example.com")
+	t.Setenv("RC_USER_ID", "bot")
+	t.Setenv("RC_AUTH_TOKEN", "test")
+	t.Setenv("TG_BOT_TOKEN", "")
+	t.Setenv("BRIDGE_PAIRS", `[{"id":"rc","type":"rocketchat","rc_room_id":"room","mm_channel_id":"channel"}]`)
+	s, err := FromEnv()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if s.Routes[0].PeerRoom() != "room" {
+		t.Fatal("wrong room")
+	}
+	t.Setenv("RC_AUTH_TOKEN", "")
+	if _, err = FromEnv(); err == nil {
+		t.Fatal("missing token accepted")
+	}
+}
+
 func TestFromEnvMultipleRoutes(t *testing.T) {
 	t.Setenv("MM_URL", "https://mattermost.example.com/")
 	t.Setenv("MM_BOT_TOKEN", "mm-secret")

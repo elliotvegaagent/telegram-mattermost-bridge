@@ -184,3 +184,45 @@ reaction state from history are outside the current version.
 ## License
 
 This project is distributed under the [MIT License](LICENSE).
+
+## Rocket.Chat ↔ Mattermost
+
+The Rocket.Chat adapter shares the gateway, durable queue and message links.
+Deploy it as a separate container with its own database to leave an existing
+Telegram deployment unchanged. Each Mattermost channel belongs to one route.
+
+Copy `.env.rocketchat.example` to `.env.rocketchat` and fill in credentials and
+room/channel IDs. Both service accounts must be channel members. Reserve the
+Rocket.Chat account for the bridge: its own messages are ignored to prevent loops.
+
+```sh
+docker compose -p rocketchat-bridge -f compose.rocketchat.yaml build
+docker compose -p rocketchat-bridge -f compose.rocketchat.yaml run --rm bridge doctor
+docker compose -p rocketchat-bridge -f compose.rocketchat.yaml run --rm bridge init
+docker compose -p rocketchat-bridge -f compose.rocketchat.yaml run --rm bridge smoke --confirm --route rocketchat-test
+docker compose -p rocketchat-bridge -f compose.rocketchat.yaml up -d
+```
+
+Readiness: `http://127.0.0.1:8081/readyz`. Run smoke only while the worker for
+that database is stopped; it delivers in both directions and cleans up its own
+messages. `doctor`, `init` and `smoke` accept `--route ID`. A Rocket.Chat-only
+initialization requires no Telegram token and does not reset Telegram's offset.
+History before initialization is excluded. Roll back by stopping only this
+Compose project. Never share one SQLite database between worker processes.
+
+Includes text, photos/files, captions, threads, silent text edits, deletion of
+bridge-owned copies, and eight basic reactions. Authors appear as italic prefixes
+in both directions. Reactions are aggregated under the service account, not per
+participant. Deleting a copy never deletes the original. Roots with replies remain
+as deletion placeholders; obsolete chunks of shortened text edits remain as
+continuation placeholders to preserve replies. Attachment replacement on edit,
+E2EE, polls and personal account mapping are outside this module's scope.
+
+Rocket.Chat uses DDP WebSocket events and periodic REST `chat.syncMessages`
+recovery with a five-minute overlap and durable checkpoints. Deletion requires
+permission to delete own messages and workspace settings that allow it; the
+bridge does not grant itself bypass permissions. API compatibility checked on 8.9.
+Delivery remains at-least-once. Text uses a stable client `_id`; upload retries
+look for an already confirmed file message in the thread. A crash between a
+Mattermost send and persisting its result may still produce a duplicate.
+Keep real endpoints, route IDs and credentials exclusively in private env files.

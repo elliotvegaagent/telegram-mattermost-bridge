@@ -51,27 +51,49 @@ func run() error {
 	}
 	force := false
 	confirmed := false
+	routeID := ""
 	if command == "init" {
 		flags := flag.NewFlagSet("init", flag.ContinueOnError)
 		flags.BoolVar(&force, "force", false, "reset checkpoints when already initialized")
+		flags.StringVar(&routeID, "route", "", "operate on one configured route")
 		if err := flags.Parse(os.Args[2:]); err != nil {
 			return err
 		}
 	} else if command == "smoke" {
 		flags := flag.NewFlagSet("smoke", flag.ContinueOnError)
 		flags.BoolVar(&confirmed, "confirm", false, "send visible smoke messages to both platforms")
+		flags.StringVar(&routeID, "route", "", "operate on one configured route")
 		if err := flags.Parse(os.Args[2:]); err != nil {
 			return err
 		}
 		if !confirmed {
 			return fmt.Errorf("smoke sends visible messages; use --confirm")
 		}
-	} else if command != "doctor" && command != "run" {
+	} else if command == "doctor" {
+		flags := flag.NewFlagSet("doctor", flag.ContinueOnError)
+		flags.StringVar(&routeID, "route", "", "check one configured route")
+		if err := flags.Parse(os.Args[2:]); err != nil {
+			return err
+		}
+	} else if command != "run" {
 		return fmt.Errorf("unknown command %q", command)
 	}
 	settings, err := config.FromEnv()
 	if err != nil {
 		return err
+	}
+	if routeID != "" {
+		found := false
+		for _, r := range settings.Routes {
+			if r.ID == routeID {
+				settings.Routes = []config.Route{r}
+				found = true
+				break
+			}
+		}
+		if !found {
+			return fmt.Errorf("unknown selected route")
+		}
 	}
 	level := slog.LevelInfo
 	switch strings.ToUpper(settings.LogLevel) {

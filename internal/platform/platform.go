@@ -8,6 +8,11 @@ import (
 
 type SentCallback func(model.SentMessage) error
 
+// LinkedEditor edits all text parts, preserving attachments and thread roots.
+type LinkedEditor interface {
+	EditLinked(context.Context, model.Event, []string, SentCallback) error
+}
+
 type Adapter interface {
 	Platform() model.Platform
 	FetchAttachment(context.Context, model.Attachment, int64) (model.MaterializedAttachment, error)

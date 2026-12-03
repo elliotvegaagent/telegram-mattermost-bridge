@@ -1,5 +1,9 @@
 .git
 .env
+.env.rocketchat
+docs
+*.test
+*-before.json
 *.db
 *.db-*
 bridge

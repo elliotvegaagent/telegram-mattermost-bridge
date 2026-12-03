@@ -1,4 +1,5 @@
 .env
+.env.rocketchat
 *.db
 *.db-*
 /bridge
