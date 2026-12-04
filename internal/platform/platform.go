@@ -2,6 +2,8 @@ package platform
 
 import (
 	"context"
+	"errors"
+	"strings"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 )
@@ -38,8 +40,8 @@ var EmojiByMattermost = func() map[string]string {
 	return result
 }()
 
-// Rocket.Chat routes additionally support the OK reactions commonly used there.
-// Keep the existing Telegram reaction set unchanged.
+// Preserve existing canonical keys already stored in SQLite. Additional Rocket.Chat
+// reactions use their shortcode as the key; Telegram keeps its bounded set.
 func ReactionNames(peer model.Platform) map[string]string {
 	if peer != model.RocketChat {
 		return MattermostByEmoji
@@ -66,5 +68,37 @@ func ReactionEmoji(peer model.Platform, name string) (string, bool) {
 			return "👎", true
 		}
 	}
+	if peer == model.RocketChat && validReactionCode(name) {
+		return name, true
+	}
 	return "", false
+}
+
+// ErrUnsupportedReaction is returned only for an explicit unknown-emoji response,
+// never for authorization, missing messages, rate limits or server errors.
+var ErrUnsupportedReaction = errors.New("target does not support reaction code")
+
+// ReactionName resolves persisted canonical keys to the target API shortcode.
+func ReactionName(peer model.Platform, key string) (string, bool) {
+	if name, ok := ReactionNames(peer)[key]; ok {
+		return name, true
+	}
+	if peer == model.RocketChat && validReactionCode(key) {
+		return key, true
+	}
+	return "", false
+}
+
+// Mattermost shortcodes are case-insensitive ASCII identifiers, up to 64 bytes.
+// Do not accept URLs, whitespace, delimiters or arbitrary source content.
+func validReactionCode(name string) bool {
+	if len(name) == 0 || len(name) > 64 || strings.ToLower(name) != name {
+		return false
+	}
+	for _, c := range name {
+		if !((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '+') {
+			return false
+		}
+	}
+	return true
 }

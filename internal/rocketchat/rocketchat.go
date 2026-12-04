@@ -98,9 +98,14 @@ func (a *Adapter) request(ctx context.Context, method, path, contentType string,
 		op = strings.Split(op, "?")[0]
 		detail := ""
 		var problem struct {
-			Type string `json:"errorType"`
+			Type  string `json:"errorType"`
+			Error string `json:"error"`
 		}
 		_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
+		if method == "POST" && op == "chat.react" && resp.StatusCode == 400 && problem.Type == "error-not-allowed" &&
+			(problem.Error == "Invalid emoji provided." || problem.Error == "Invalid emoji provided. [error-not-allowed]") {
+			return platform.ErrUnsupportedReaction
+		}
 		switch problem.Type {
 		case "error-invalid-file-type":
 			detail = "; тип файла запрещён настройками Rocket.Chat"
@@ -540,7 +545,17 @@ func (a *Adapter) SyncReactions(ctx context.Context, e model.Event, id string, d
 		wanted[emoji] = true
 	}
 	current := a.selfReactions(m)
-	names := platform.ReactionNames(model.RocketChat)
+	names := map[string]string{}
+	for emoji := range wanted {
+		if name, ok := platform.ReactionName(model.RocketChat, emoji); ok {
+			names[emoji] = name
+		}
+	}
+	for emoji := range claims.Names {
+		if name, ok := platform.ReactionName(model.RocketChat, emoji); ok {
+			names[emoji] = name
+		}
+	}
 	keys := make([]string, 0, len(names))
 	for emoji := range names {
 		keys = append(keys, emoji)
@@ -558,17 +573,22 @@ func (a *Adapter) SyncReactions(ctx context.Context, e model.Event, id string, d
 			}
 			if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": names[emoji], "shouldReact": true}, nil); err != nil {
 				var delivery *model.DeliveryError
-				if errors.As(err, &delivery) && !delivery.Retryable {
+				unsupported := errors.Is(err, platform.ErrUnsupportedReaction)
+				if unsupported || (errors.As(err, &delivery) && !delivery.Retryable) {
 					delete(claims.Names, emoji)
 					if saveErr := a.saveClaims(ctx, m, claims); saveErr != nil {
 						return saveErr
 					}
 				}
+				if unsupported {
+					a.log.Warn("reaction_unsupported", "platform", "rocketchat", "emoji_code", names[emoji])
+					continue
+				}
 				return err
 			}
 		} else if claims.Names[emoji] {
 			if current[emoji] {
-				if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": names[emoji], "shouldReact": false}, nil); err != nil {
+				if err = a.api(ctx, "POST", "chat.react", map[string]any{"messageId": id, "emoji": names[emoji], "shouldReact": false}, nil); err != nil && !errors.Is(err, platform.ErrUnsupportedReaction) {
 					return err
 				}
 			}

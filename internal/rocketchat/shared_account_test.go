@@ -74,7 +74,7 @@ func TestManualMessageFromCredentialAccountIsDelivered(t *testing.T) {
 }
 
 func TestManualReactionFromCredentialAccountIsDelivered(t *testing.T) {
-	for _, item := range []struct{ name, emoji string }{{"+1", "👍"}, {"ok", "🆗"}} {
+	for _, item := range []struct{ name, emoji string }{{"+1", "👍"}, {"ok", "🆗"}, {"handshake", "handshake"}, {"ping_pong", "ping_pong"}, {"custom_team", "custom_team"}} {
 		t.Run(item.name, func(t *testing.T) {
 			a, s := testAdapter(t, func(w http.ResponseWriter, r *http.Request) { http.Error(w, "missing", 404) })
 			ctx := context.Background()

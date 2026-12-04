@@ -212,9 +212,19 @@ History before initialization is excluded. Roll back by stopping only this
 Compose project. Never share one SQLite database between worker processes.
 
 Includes text, photos/files, captions, threads, silent text edits, deletion of
-bridge-owned copies, and reactions 👍 👎 ❤️ 🔥 🎉 ✅ 👀 😂 🆗 👌. Authors appear as italic prefixes
+bridge-owned copies, and reactions with matching emoji shortcodes. Authors appear as italic prefixes
 in both directions. Reactions are aggregated under the service account, not per
-participant. Deleting a copy never deletes the original. Roots with replies remain
+participant. Rocket.Chat reactions have no fixed allowlist: standard and custom
+codes (`handshake`, `ping_pong`, `clap`, etc.) are forwarded when the target
+supports them. Codes contain lowercase ASCII letters, digits, `_`, `-`, `+`,
+and are limited to 64 bytes. Existing `thumbsup` → `+1` and `thumbsdown` → `-1`
+aliases remain compatible. Custom emoji images are not copied; identical names
+may have different images. Explicit unknown-emoji API responses are logged as
+`reaction_unsupported` without message content and do not block other reactions.
+Permission errors, rate limits and network failures retain normal outbox handling.
+Telegram's reaction set is unchanged. Existing reactions use the new rules when
+the source message is next reconciled; full history is not automatically replayed.
+Deleting a copy never deletes the original. Roots with replies remain
 as deletion placeholders; obsolete chunks of shortened text edits remain as
 continuation placeholders to preserve replies. Attachment replacement on edit,
 E2EE, polls and personal account mapping are outside this module's scope.

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -114,6 +115,18 @@ func (a *Adapter) request(ctx context.Context, method, path string, query url.Va
 		return model.Retryable(fmt.Sprintf("Mattermost HTTP %d", resp.StatusCode), 0)
 	}
 	if resp.StatusCode >= 400 {
+		// Inspect only the machine-readable ID. Never expose response bodies,
+		// which may contain message content, credentials or internal URLs.
+		if method == http.MethodPost && path == "/reactions" {
+			var problem struct {
+				ID string `json:"id"`
+			}
+			_ = json.NewDecoder(io.LimitReader(resp.Body, 4096)).Decode(&problem)
+			if (resp.StatusCode == 404 && problem.ID == "app.emoji.get_by_name.no_result") ||
+				(resp.StatusCode == 403 && (problem.ID == "api.emoji.disabled.app_error" || problem.ID == "api.emoji.storage.app_error")) {
+				return platform.ErrUnsupportedReaction
+			}
+		}
 		a.health(false)
 		return model.Permanent(fmt.Sprintf("Mattermost HTTP %d", resp.StatusCode))
 	}
@@ -753,26 +766,31 @@ func (a *Adapter) SyncReactions(ctx context.Context, event model.Event, targetID
 	if err := a.jsonRequest(ctx, http.MethodGet, "/posts/"+targetID+"/reactions", nil, nil, &currentPayload, 30*time.Second); err != nil {
 		return err
 	}
-	names := platform.ReactionNames(event.Platform)
-	managed := map[string]bool{}
-	for _, name := range names {
-		managed[name] = true
-	}
 	current := map[string]bool{}
 	for _, item := range currentPayload {
-		if item.UserID == selfID && managed[item.EmojiName] {
+		_, managed := platform.ReactionEmoji(event.Platform, item.EmojiName)
+		if item.UserID == selfID && managed {
 			current[item.EmojiName] = true
 		}
 	}
 	desired := map[string]bool{}
 	for _, reaction := range reactions {
-		if name, ok := names[reaction]; ok {
+		if name, ok := platform.ReactionName(event.Platform, reaction); ok {
 			desired[name] = true
 		}
 	}
+	keys := make([]string, 0, len(desired))
 	for name := range desired {
+		keys = append(keys, name)
+	}
+	sort.Strings(keys)
+	for _, name := range keys {
 		if !current[name] {
 			if err := a.jsonRequest(ctx, http.MethodPost, "/reactions", nil, Reaction{UserID: selfID, PostID: targetID, EmojiName: name}, nil, 30*time.Second); err != nil {
+				if event.Platform == model.RocketChat && errors.Is(err, platform.ErrUnsupportedReaction) {
+					a.log.Warn("reaction_unsupported", "platform", "mattermost", "emoji_code", name)
+					continue
+				}
 				return err
 			}
 		}
