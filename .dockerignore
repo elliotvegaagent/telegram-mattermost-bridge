@@ -1,14 +1,12 @@
-.git
-.env
-.env.rocketchat
-docs
-*.test
-*-before.json
-*.db
-*.db-*
-bridge
-dist
-admin-private
-.impeccable
-._*
-**/._*
+# Build only public application sources. Runtime credentials and local audit
+# artifacts must not enter the build context, even under an unexpected filename.
+*
+!Dockerfile
+!go.mod
+!go.sum
+!cmd/
+!cmd/**
+!internal/
+!internal/**
+!third_party/
+!third_party/**

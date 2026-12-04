@@ -117,7 +117,10 @@ func (p *Panel) call(ctx context.Context, b Backend, method, path string, body [
 		return nil, 0, fmt.Errorf("bridge unavailable")
 	}
 	defer res.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(res.Body, 1024*1024))
+	raw, err := io.ReadAll(io.LimitReader(res.Body, (8<<20)+1))
+	if len(raw) > 8<<20 {
+		return nil, 0, fmt.Errorf("control response too large")
+	}
 	return raw, res.StatusCode, err
 }
 func (p *Panel) state(ctx context.Context) []backendView {
@@ -164,6 +167,9 @@ func (p *Panel) Handler() http.Handler {
 	}
 	mux.Handle("GET /", protected(http.FileServer(http.FS(files))))
 	mux.Handle("GET /api/state", protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { control.JSON(w, 200, p.state(r.Context())) })))
+	for _, endpoint := range []string{"GET /api/emojis", "GET /api/emojis/image", "POST /api/emojis/plan", "POST /api/emojis/import"} {
+		mux.Handle(endpoint, protected(http.HandlerFunc(p.emojiProxy)))
+	}
 	for _, path := range []string{"/api/check", "/api/routes"} {
 		mux.Handle("POST "+path, protected(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			// Basic credentials can be cached by a browser: reject cross-origin requests,

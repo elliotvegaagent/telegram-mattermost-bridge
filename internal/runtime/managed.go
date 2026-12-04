@@ -10,6 +10,7 @@ import (
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/control"
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/emojibridge"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/health"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/storage"
@@ -37,6 +38,9 @@ func runManaged(ctx context.Context, settings config.Settings, s *storage.Store,
 	})
 	if err != nil {
 		return err
+	}
+	if len(settings.For(model.RocketChat)) > 0 {
+		manager.SetEmojiHandler(emojibridge.New(settings, s).Handler())
 	}
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()

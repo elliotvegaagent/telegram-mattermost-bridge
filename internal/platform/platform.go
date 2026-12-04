@@ -68,7 +68,7 @@ func ReactionEmoji(peer model.Platform, name string) (string, bool) {
 			return "👎", true
 		}
 	}
-	if peer == model.RocketChat && validReactionCode(name) {
+	if peer == model.RocketChat && ValidReactionCode(name) {
 		return name, true
 	}
 	return "", false
@@ -83,7 +83,7 @@ func ReactionName(peer model.Platform, key string) (string, bool) {
 	if name, ok := ReactionNames(peer)[key]; ok {
 		return name, true
 	}
-	if peer == model.RocketChat && validReactionCode(key) {
+	if peer == model.RocketChat && ValidReactionCode(key) {
 		return key, true
 	}
 	return "", false
@@ -91,7 +91,7 @@ func ReactionName(peer model.Platform, key string) (string, bool) {
 
 // Mattermost shortcodes are case-insensitive ASCII identifiers, up to 64 bytes.
 // Do not accept URLs, whitespace, delimiters or arbitrary source content.
-func validReactionCode(name string) bool {
+func ValidReactionCode(name string) bool {
 	if len(name) == 0 || len(name) > 64 || strings.ToLower(name) != name {
 		return false
 	}
@@ -102,3 +102,6 @@ func validReactionCode(name string) bool {
 	}
 	return true
 }
+
+// ReactionTranslator translates a source API shortcode for a configured peer.
+type ReactionTranslator func(context.Context, model.Platform, string) (string, error)

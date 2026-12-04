@@ -37,21 +37,22 @@ type RecoveryStore interface {
 }
 
 type Adapter struct {
-	recoveryStore    RecoveryStore
-	reactionIngestMu sync.Mutex
-	client           *http.Client
-	baseURL          string
-	apiBase          string
-	token            string
-	channelIDs       map[string]string
-	rocketRoutes     map[string]bool
-	routesByChannel  map[string]string
-	health           HealthCallback
-	log              *slog.Logger
-	mu               sync.Mutex
-	users            map[string]User
-	selfUserID       string
-	clientConfig     map[string]string
+	reactionTranslator platform.ReactionTranslator
+	recoveryStore      RecoveryStore
+	reactionIngestMu   sync.Mutex
+	client             *http.Client
+	baseURL            string
+	apiBase            string
+	token              string
+	channelIDs         map[string]string
+	rocketRoutes       map[string]bool
+	routesByChannel    map[string]string
+	health             HealthCallback
+	log                *slog.Logger
+	mu                 sync.Mutex
+	users              map[string]User
+	selfUserID         string
+	clientConfig       map[string]string
 }
 
 func New(client *http.Client, baseURL, token string, routes []config.Route, health HealthCallback, logger *slog.Logger, recovery ...RecoveryStore) *Adapter {
@@ -78,7 +79,8 @@ func New(client *http.Client, baseURL, token string, routes []config.Route, heal
 	}
 	return &Adapter{recoveryStore: recoveryStore, client: client, baseURL: baseURL, apiBase: baseURL + "/api/v4", token: token, channelIDs: channelIDs, routesByChannel: routesByChannel, rocketRoutes: rocketRoutes, health: health, log: logger, users: map[string]User{}}
 }
-func (a *Adapter) Platform() model.Platform { return model.Mattermost }
+func (a *Adapter) SetReactionTranslator(fn platform.ReactionTranslator) { a.reactionTranslator = fn }
+func (a *Adapter) Platform() model.Platform                             { return model.Mattermost }
 
 func (a *Adapter) request(ctx context.Context, method, path string, query url.Values, body io.Reader, contentType string, timeout time.Duration, target any) error {
 	requestCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -776,6 +778,13 @@ func (a *Adapter) SyncReactions(ctx context.Context, event model.Event, targetID
 	desired := map[string]bool{}
 	for _, reaction := range reactions {
 		if name, ok := platform.ReactionName(event.Platform, reaction); ok {
+			if event.Platform == model.RocketChat && a.reactionTranslator != nil {
+				var err error
+				name, err = a.reactionTranslator(ctx, model.RocketChat, name)
+				if err != nil {
+					return err
+				}
+			}
 			desired[name] = true
 		}
 	}

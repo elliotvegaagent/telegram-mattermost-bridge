@@ -45,6 +45,12 @@ func TestExtendedReactionClaimsAndRemoval(t *testing.T) {
 		m.Updated.Time = m.Updated.Time.Add(time.Millisecond)
 		fmt.Fprint(w, `{"success":true}`)
 	})
+	a.SetReactionTranslator(func(_ context.Context, _ model.Platform, code string) (string, error) {
+		if code == "custom_team" {
+			return "mm_custom_team", nil
+		}
+		return code, nil
+	})
 	e := model.Event{Platform: model.Mattermost, RouteID: "rc"}
 	desired := []string{"absent_custom", "handshake", "ping_pong", "custom_team", "clap", "👍"}
 	if err := a.SyncReactions(ctx, e, "post", desired); err != nil {
@@ -57,7 +63,7 @@ func TestExtendedReactionClaimsAndRemoval(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(claims.Names) != 4 || claims.Names["clap"] || claims.Names["absent_custom"] {
+	if len(claims.Names) != 4 || claims.Names["clap"] || claims.Names["absent_custom"] || !claims.Names["mm_custom_team"] {
 		t.Fatalf("incorrect claims: %+v", claims)
 	}
 	// Reprocessing must not duplicate reactions or echo bridge-owned additions.

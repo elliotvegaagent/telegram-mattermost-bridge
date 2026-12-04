@@ -36,6 +36,7 @@ type StateStore interface {
 	MirroredPeerReactions(context.Context, string, string) ([]string, error)
 }
 type Adapter struct {
+	reactionTranslator platform.ReactionTranslator
 	// Serialize self-reaction attribution with outgoing reaction operations.
 	reactionMu          sync.Mutex
 	client              *http.Client
@@ -67,7 +68,8 @@ func New(client *http.Client, base, userID, token string, routes []config.Route,
 	}
 	return a
 }
-func (a *Adapter) Platform() model.Platform { return model.RocketChat }
+func (a *Adapter) SetReactionTranslator(fn platform.ReactionTranslator) { a.reactionTranslator = fn }
+func (a *Adapter) Platform() model.Platform                             { return model.RocketChat }
 
 type apiError struct {
 	status int
@@ -542,6 +544,20 @@ func (a *Adapter) SyncReactions(ctx context.Context, e model.Event, id string, d
 	}
 	wanted := map[string]bool{}
 	for _, emoji := range desired {
+		if a.reactionTranslator != nil {
+			name, ok := platform.ReactionName(model.RocketChat, emoji)
+			if !ok {
+				continue
+			}
+			name, err = a.reactionTranslator(ctx, model.Mattermost, name)
+			if err != nil {
+				return err
+			}
+			emoji, ok = platform.ReactionEmoji(model.RocketChat, name)
+			if !ok {
+				continue
+			}
+		}
 		wanted[emoji] = true
 	}
 	current := a.selfReactions(m)

@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="ru">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Эмодзи · Bridge</title><link rel="stylesheet" href="/style.css"><script defer src="/emoji.js"></script></head>
+<body>
+<header><a href="/" class="brand">Bridge <span>Управление каналами</span></a><a href="/">Связки каналов</a></header>
+<main>
+ <section class="heading"><div><h1>Эмодзи между рабочими пространствами</h1><p>Сравните изображения и импортируйте недостающие. Существующие эмодзи не перезаписываются.</p></div><button id="reload">Обновить каталог</button></section>
+ <div id="status" role="status" aria-live="polite" hidden></div>
+ <section class="connections">
+  <div class="toolbar"><label>Мост<select id="bridge"></select></label><label>Источник<select id="source"><option value="rocketchat">Rocket.Chat → Mattermost</option><option value="mattermost">Mattermost → Rocket.Chat</option></select></label><label class="search">Поиск по коду<input id="query" type="search" placeholder="Например, handshake" autocomplete="off"></label><label>Показать<select id="state"><option value="all">Все пользовательские</option><option value="missing">Нет соответствия</option><option value="compare">Есть с обеих сторон</option><option value="active">Связаны</option><option value="pending">Незавершённый импорт</option></select></label></div>
+  <p class="footnote">Каталог общий для всех каналов выбранного моста. Импорт создаёт эмодзи во всём целевом рабочем пространстве. Изображения и токены не передаются сторонним сервисам.</p>
+  <div class="table-scroll"><table><thead><tr><th>Источник</th><th>Код на другой стороне</th><th>Состояние</th><th>Действие</th></tr></thead><tbody id="rows"><tr><td colspan="4" class="empty">Загружаем каталог…</td></tr></tbody></table></div>
+  <p id="permissions" class="footnote"></p><p id="count" class="footnote"></p><button id="more" class="quiet" hidden>Показать ещё</button>
+ </section>
+ <section id="preview" class="emoji-preview" aria-labelledby="preview-title" hidden>
+  <div class="form-heading"><h2 id="preview-title">Предпросмотр импорта</h2><button id="close" class="quiet">Закрыть</button></div>
+  <div class="emoji-compare"><figure><img id="source-image" alt="Эмодзи в исходной системе"><figcaption id="source-caption"></figcaption></figure><figure id="target-figure" hidden><img id="target-image" alt="Эмодзи в целевой системе"><figcaption id="target-caption"></figcaption></figure></div>
+  <p id="plan-description"></p><p id="plan-message" role="status" aria-live="polite"></p>
+  <div class="form-actions"><button id="import" class="primary">Импортировать и связать</button></div>
+ </section>
+ <details class="emoji-standards"><summary id="standard-title">Стандартные соответствия</summary><p>Названия сопоставлены по одному Unicode-символу. Совпадающие коды передаются напрямую. Набор на вашем сервере может зависеть от версии.</p><div id="standard-rows"></div></details>
+ <footer>Импорт применяется к следующим синхронизациям реакций. Старые сообщения не перепубликуются. Автоматический импорт выключен.</footer>
+</main>
+</body></html>

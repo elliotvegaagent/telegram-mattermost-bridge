@@ -46,12 +46,22 @@ func TestExtendedReactionsSyncAndRemoval(t *testing.T) {
 	defer srv.Close()
 	a := New(srv.Client(), srv.URL, "SECRET", []config.Route{{ID: "rc", Type: "rocketchat", MMChannelID: "channel", RCRoomID: "room"}}, nil, nil)
 	a.selfUserID = "bot"
+	a.SetReactionTranslator(func(_ context.Context, _ model.Platform, code string) (string, error) {
+		if code == "custom_team" {
+			return "rc_custom_team", nil
+		}
+		return code, nil
+	})
 	e := model.Event{Platform: model.RocketChat, RouteID: "rc"}
 	desired := []string{"absent_custom", "handshake", "ping_pong", "custom_team", "👍"}
 	if err := a.SyncReactions(ctx, e, "post", desired); err != nil {
 		t.Fatal(err)
 	}
-	if len(current) != 5 || calls != 5 {
+	mapped := false
+	for _, rx := range current {
+		mapped = mapped || rx.EmojiName == "rc_custom_team"
+	}
+	if !mapped || len(current) != 5 || calls != 5 {
 		t.Fatalf("current=%+v calls=%d", current, calls)
 	}
 	if err := a.SyncReactions(ctx, e, "post", desired); err != nil {

@@ -44,15 +44,16 @@ type response struct {
 	err  error
 }
 type Manager struct {
-	store     *storage.Store
-	token     string
-	runner    Runner
-	check     Checker
-	platforms []string
-	mu        sync.RWMutex
-	view      View
-	health    http.Handler
-	requests  chan request
+	emojiHandler http.Handler
+	store        *storage.Store
+	token        string
+	runner       Runner
+	check        Checker
+	platforms    []string
+	mu           sync.RWMutex
+	view         View
+	health       http.Handler
+	requests     chan request
 }
 
 func New(ctx context.Context, s *storage.Store, seed []config.Route, token string, run Runner, check Checker) (*Manager, error) {
@@ -224,6 +225,7 @@ func Prepare(current View, change Change, now int64) ([]config.Route, config.Rou
 	return normalized, r, nil
 }
 
+func (m *Manager) SetEmojiHandler(h http.Handler) { m.emojiHandler = h }
 func (m *Manager) Handler() http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { JSON(w, 200, map[string]string{"status": "ok"}) })
@@ -246,6 +248,10 @@ func (m *Manager) Handler() http.Handler {
 			w.Header().Set("Cache-Control", "no-store")
 			fn(w, r)
 		}
+	}
+	if m.emojiHandler != nil {
+		mux.HandleFunc("/control/emojis", protected(m.emojiHandler.ServeHTTP))
+		mux.HandleFunc("/control/emojis/", protected(m.emojiHandler.ServeHTTP))
 	}
 	mux.HandleFunc("GET /control/routes", protected(func(w http.ResponseWriter, r *http.Request) { JSON(w, 200, m.snapshot()) }))
 	mux.HandleFunc("POST /control/check", protected(func(w http.ResponseWriter, r *http.Request) {

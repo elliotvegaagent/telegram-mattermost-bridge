@@ -155,3 +155,32 @@ func TestHTTPChangeJoinsOldGenerationAndRejectsBadAccess(t *testing.T) {
 		t.Fatal("two delivery generations overlapped")
 	}
 }
+
+func TestEmojiExtensionRequiresControlCredential(t *testing.T) {
+	m, err := New(context.Background(), fixture(t), seed(), strings.Repeat("t", 32), nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	m.SetEmojiHandler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) }))
+	for _, path := range []string{"/control/emojis", "/control/emojis/import", "/control/emojis/image"} {
+		for _, auth := range []bool{false, true} {
+			r := httptest.NewRequest("GET", path, nil)
+			if auth {
+				r.Header.Set("Authorization", "Bearer "+strings.Repeat("t", 32))
+			}
+			w := httptest.NewRecorder()
+			m.Handler().ServeHTTP(w, r)
+			want := 401
+			if auth {
+				want = 204
+			}
+			if w.Code != want {
+				t.Fatal(path, w.Code)
+			}
+		}
+	}
+	if calls != 3 {
+		t.Fatal("unauthorized emoji handler call")
+	}
+}

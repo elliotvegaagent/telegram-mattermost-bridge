@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/config"
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/emojibridge"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/gateway"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/health"
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/mattermost"
@@ -44,6 +45,11 @@ func NewParts(settings config.Settings, store *storage.Store, logger *slog.Logge
 	}
 	if routes := settings.For(model.RocketChat); len(routes) > 0 {
 		parts.RocketChat = rocketchat.New(client, settings.RCURL, settings.RCUserID, settings.RCAuthToken, routes, store, state.Callback("rocketchat"), logger.With("adapter", "rocketchat"))
+	}
+	if parts.RocketChat != nil {
+		emojis := emojibridge.New(settings, store)
+		parts.Mattermost.SetReactionTranslator(emojis.Translate)
+		parts.RocketChat.SetReactionTranslator(emojis.Translate)
 	}
 	return parts
 }

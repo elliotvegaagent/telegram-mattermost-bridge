@@ -17,6 +17,7 @@ RUN apt-get update \
     && chown -R bridge:bridge /app /data
 
 COPY --from=build /out/bridge /app/bridge
+COPY third_party/emojis /app/licenses/emojis
 USER bridge
 WORKDIR /app
 VOLUME ["/data"]

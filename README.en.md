@@ -313,3 +313,42 @@ and multiple concurrent panel instances are not supported. Access checks verify
 API access and membership without sending a test message; Telegram Privacy Mode
 still needs to be configured separately. Keep real mappings and secrets out of
 Git and image build contexts.
+
+
+### Emoji catalog and enrichment
+
+Open **Эмодзи / Emojis** (`/emoji.html`) in the control panel and select a
+Rocket.Chat worker. The catalog lists custom emojis on both servers, persisted
+mappings, and a bundled reference of 2,628 standard Unicode symbols. Matching
+codes are retained; known alternative names for the same symbol are translated
+automatically. Custom names take precedence over standard aliases. Telegram's
+reaction set stays unchanged.
+
+Use **Preview**, then **Import and link**. Images are compared after normalization,
+not just by name. An identical image reuses the existing emoji. New images use a
+separate `rc_name_<hash>` or `mm_name_<hash>` code, with conflicts shown before
+confirmation. Existing emojis are never overwritten. Custom emojis belong to
+workspaces, so a mapping applies to all channels of the selected worker and works
+in both directions.
+
+Imports require an explicit button click, `manage-emoji` in Rocket.Chat, and
+permission to create custom emojis in Mattermost. The bridge never grants itself
+additional rights. Confirmed Rocket.Chat permission denials disable uploading;
+other API denials are shown without exposing tokens or upstream response bodies.
+
+Supported images: PNG/JPEG up to 1 MiB and 1024×1024, normalized to PNG up to
+128×128; GIF up to 128×128 and 128 frames, preserved as animation. SVG, arbitrary
+external image URLs and redirects are rejected. Previews pass through the
+panel's authenticated proxy; service credentials never reach the browser.
+
+Imports persist a `pending` record in SQLite `sync_state` under the versioned
+`emoji_mappings:v1` key, upload and verify the image, then activate the mapping.
+Retries recover the same operation without duplicate uploads. Pending records
+are not used for reactions. Mappings are scoped to the two server addresses and
+survive restarts. Existing reactions use new mappings on their next reconciliation;
+messages are not reposted and checkpoints are not reset. Replacing an already
+mapped image needs separate review; existing code pairs are not overwritten.
+
+Reproduce the standard-name reference with `scripts/generate_emoji_aliases.py`.
+Pinned sources and third-party licenses are in `third_party/emojis/`. Actual
+standard emoji availability depends on the destination server version.
