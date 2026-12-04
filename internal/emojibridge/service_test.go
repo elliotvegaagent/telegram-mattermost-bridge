@@ -282,3 +282,11 @@ func TestImageValidation(t *testing.T) {
 		t.Fatal("too many frames accepted")
 	}
 }
+
+func TestCustomLegacyAliasCannotBecomeWrongReaction(t *testing.T) {
+	s, _, rc, _ := setup(t)
+	rc.images["thumbsup"] = picture(color.Black)
+	if _, err := s.Plan(context.Background(), Request{Source: model.RocketChat, Name: "thumbsup"}); err == nil {
+		t.Fatal("ambiguous custom alias accepted")
+	}
+}

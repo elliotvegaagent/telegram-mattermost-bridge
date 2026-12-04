@@ -60,6 +60,9 @@ func respond(w http.ResponseWriter, result any, err error) {
 		status = 422
 		msg := "Операция не выполнена. Обновите каталог и предпросмотр; поддерживаются PNG/JPEG и GIF до 128×128, не более 1 МиБ."
 		switch err.Error() {
+		case "custom code is a reserved legacy alias":
+			status = 409
+			msg = "Этот код зарезервирован для стандартной реакции (thumbsup/thumbsdown). Задайте пользовательскому эмодзи уникальное имя перед импортом."
 		case "emoji changed; preview again before importing":
 			status = 409
 			msg = "Каталог изменился. Откройте предпросмотр заново перед импортом."

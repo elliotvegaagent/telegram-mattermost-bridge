@@ -352,3 +352,5 @@ mapped image needs separate review; existing code pairs are not overwritten.
 Reproduce the standard-name reference with `scripts/generate_emoji_aliases.py`.
 Pinned sources and third-party licenses are in `third_party/emojis/`. Actual
 standard emoji availability depends on the destination server version.
+
+Custom overrides named `thumbsup`/`thumbsdown` require a unique name: these legacy aliases are reserved for 👍/👎 in persisted bridge history.

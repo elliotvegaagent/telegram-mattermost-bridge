@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/model"
+	"github.com/elliotvegaagent/telegram-mattermost-bridge/internal/platform"
 )
 
 func (s *Service) catalogs(ctx context.Context) (map[model.Platform][]Entry, error) {
@@ -73,6 +74,13 @@ func (s *Service) prepare(ctx context.Context, req Request) (Plan, []byte, strin
 	source, ok := names(catalogs[req.Source])[req.Name]
 	if !ok || source.Name != req.Name {
 		return p, nil, "", Entry{}, fmt.Errorf("source emoji no longer exists")
+	}
+	// These legacy aliases intentionally share persisted keys with +1/-1.
+	// Reject a custom override rather than map it onto an unrelated reaction.
+	canonical, _ := platform.ReactionEmoji(model.RocketChat, source.Name)
+	code, _ := platform.ReactionName(model.RocketChat, canonical)
+	if code != source.Name {
+		return p, nil, "", source, fmt.Errorf("custom code is a reserved legacy alias")
 	}
 	data, mime, hash, err := s.image(ctx, req.Source, source)
 	if err != nil {
